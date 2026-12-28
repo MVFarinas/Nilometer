@@ -44,6 +44,8 @@ export const DATA_DIR_FILES = [
   "install-record.json",
   "wrapped-command",
   "statusline.sh",
+  // The downloaded price table (D-107). Named for the tool, since --data-dir may be a shared folder.
+  "nilometer-prices.json",
 ] as const;
 
 /** Subdirectories of the data directory whose files are all Nilometer's. */

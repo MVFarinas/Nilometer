@@ -69,5 +69,5 @@ Observed tokens at API list price, by month
   2026-09              $0.22  Example plan, $100.00 per month                2                  1  2026-09-01 09:00 to 2026-09-02 10:00
   Rates were read from Anthropic's pricing page on 2026-09-13; 3 requests dated before that are priced at those rates.
   Requests with cache writes of unrecorded duration, priced at the 5-minute rate (their cost is a lower bound): 1
-  Unpriced requests have no verified rate and are left out of the amounts, not counted as $0."
+  Unpriced requests have no verified rate and are left out of the amounts, not counted as $0. Newer prices: nilometer prices update."
 `;

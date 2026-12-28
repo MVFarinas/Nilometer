@@ -72,7 +72,7 @@ export const HTML_LABELS = {
     "Privacy: this file holds session IDs and the paths of your session logs, like nilometer explain output, and it makes no network requests. Think before sharing it.",
   // D-097 (step G6.2): the page as nilometer view serves it.
   privacyServed:
-    "Privacy: nilometer view shows this page from your own computer (127.0.0.1) while it runs. Refresh asks it to read new log lines and rebuild the page; nothing leaves this computer. The page holds session IDs and the paths of your session logs.",
+    "Privacy: nilometer view shows this page from your own computer (127.0.0.1) while it runs. Refresh asks it to read new log lines and rebuild the page; none of your data leaves this computer. The page holds session IDs and the paths of your session logs.",
   refresh: "Refresh",
   refreshHint: "Read new log lines and status line readings, then rebuild this page",
   refreshing: "Reading new log lines and rebuilding the page",
@@ -127,7 +127,7 @@ export const HTML_LABELS = {
   // D-091: the caveat that stays beside the bars; the reasoning above is behind the section's "i".
   notABill: "Only the plan price is a price: the bars aren't a bill.",
   unpricedNote:
-    "Unpriced requests have no verified rate and are left out of the amounts, not counted as $0.",
+    "Unpriced requests have no verified rate and are left out of the amounts, not counted as $0. Newer prices: nilometer prices update.",
   planHint:
     "To show a plan price beside these amounts: plan-price set <YYYY-MM> <usd> --name <plan>",
   // Step G2.1 (D-084): the tabs, the overview, and the two charts new to the page.

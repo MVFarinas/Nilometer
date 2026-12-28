@@ -13,7 +13,7 @@ import { packageVersion, resolveDataDir } from "../install/locations.js";
 import { securePrivateDataDir } from "../install/private-files.js";
 import { claudeConfigPath, readAccount } from "../machines/account.js";
 import { type MachinesStep, runMachinesStep } from "../machines/machines.js";
-import { loadPriceTable, syncPrices } from "../pricing/prices.js";
+import { type PricesStep, currentPrices, runPricesStep } from "../pricing/update.js";
 import { resolveRepositories } from "./attribution.js";
 import { ensureDerived } from "./derive.js";
 import { resolveRoots } from "./discover.js";
@@ -44,6 +44,8 @@ export interface IngestCommandOptions {
   readonly packageRoot: string;
   /** Clock. */
   readonly now: () => Date;
+  /** Downloads the published price table; used only with automatic updates on (D-107). Replaced in tests. */
+  readonly downloadPrices?: (() => string) | undefined;
 }
 
 /** Totals over everything stored so far. */
@@ -92,6 +94,8 @@ export interface IngestCommandOutcome {
   readonly permissionsTightened: readonly string[];
   /** Combining machines (G7): this machine's export and the others read, or why not; `off` with no folder set. */
   readonly machines: MachinesStep;
+  /** The automatic price update, if one ran, and any problem with a downloaded table (D-107). */
+  readonly prices: PricesStep;
 }
 
 /**
@@ -124,8 +128,9 @@ export function runIngestCommand(options: IngestCommandOptions): IngestCommandOu
     override: options.dataDirOverride,
   });
   const roots = resolveRoots(options.env, options.home);
-  // Load prices before opening the database, so an invalid price file fails before anything is written.
-  const prices = loadPriceTable(join(options.packageRoot, "core", "pricing", "prices.json"));
+  // Read prices before opening the database, so an invalid price file fails before anything is written.
+  const locations = { packageRoot: options.packageRoot, dataDir };
+  currentPrices(locations);
   // Before anything is read or written: the data directory holds copies of session content (D-043).
   const permissionsTightened = securePrivateDataDir(dataDir);
   const databasePath = join(dataDir, DATABASE_FILE);
@@ -144,7 +149,11 @@ export function runIngestCommand(options: IngestCommandOptions): IngestCommandOu
       nilometerVersion: packageVersion(options.packageRoot),
       now: options.now,
     });
-    syncPrices(db, prices);
+    const prices = runPricesStep(db, {
+      ...locations,
+      now: options.now,
+      download: options.downloadPrices,
+    });
     const derived = ensureDerived(db);
     const repositoriesResolved = resolveRepositories(db, options.now);
     const row = db
@@ -172,6 +181,7 @@ export function runIngestCommand(options: IngestCommandOptions): IngestCommandOu
       totals: { ...row, hookErrors: countHookErrors(dataDir) },
       permissionsTightened,
       machines,
+      prices,
     };
   } finally {
     db.close();

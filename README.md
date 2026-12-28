@@ -237,6 +237,7 @@ On Node 24 before 24.15, `npm ci` prints `EBADENGINE` warnings for three lint pl
 | `nilometer view` | Show the report page in your browser from your own computer, with a **Refresh** button that reads new log lines and rebuilds the page in place, on the tab you're on. Runs until you press Ctrl+C. It listens on 127.0.0.1 only, behind a random address made for each run. `--port <n>` picks the port; `--no-open` prints the address without opening a browser |
 | `nilometer explain <metric>` | List the events behind a number in the report, with the file, line, and byte each came from, and add them back up. Metrics: `limit-hits`, `mid-task`, `lockout`, `by-plan`, `not-resumed`, `headroom`, `peak`, `crossings`, `unattributed`, `by-model`, `by-repo`, `by-machine`, `burn-rate`, `api-list-price`, `price-by-machine` |
 | `nilometer plan-price set <YYYY-MM> <usd> --name <plan>` | Record your plan's USD list price per month from that month on, shown beside API list price. `plan-price list` shows what's entered |
+| `nilometer prices update` | Download the latest reviewed price table, so new models are priced without a new version. `prices status` shows which prices are in use and which requests have none; `prices auto on` lets an ingest do the download, at most once a day, and `prices auto off` stops it ([D-107](decisions.md), [below](#keeping-prices-current)) |
 | `nilometer alias set <old-path> <new-path>` | Count a renamed or moved project's old path under its new one, so it shows as one repository. The report lists every alias you entered under the repository table. `alias list` shows them; `alias remove <old-path>` undoes one ([D-092](decisions.md)) |
 | `nilometer machines folder <path> --name <name>` | Combine this machine with your others through a folder you already sync. Each ingest writes this machine's records there and reads the others'. `machines list` shows them; `machines leave` stops, and `--remove-export` also deletes this machine's records from the folder ([D-101](decisions.md), [below](#combining-your-machines)) |
 | `nilometer uninstall` | Remove the hook and restore the status line setting it replaced. Recorded data is kept |
@@ -250,10 +251,21 @@ On Node 24 before 24.15, `npm ci` prints `EBADENGINE` warnings for three lint pl
 
 ### Privacy
 
-- **Everything stays on your computer.** Nilometer reads Claude Code's session logs and status line payload, and copies them into a local SQLite database. It makes no network requests when it runs, and it sends no telemetry. `nilometer view` listens on 127.0.0.1 for your own browser while it runs, and nothing else can reach it.
+- **Everything stays on your computer.** Nilometer reads Claude Code's session logs and status line payload, and copies them into a local SQLite database. It sends no telemetry, and collecting, ingesting and reporting make no network requests unless you turn on [automatic price updates](#keeping-prices-current). `nilometer view` listens on 127.0.0.1 for your own browser while it runs, and nothing else can reach it.
 - **The database holds copies of your session logs:** prompts, code, and file paths. That's why the data directory is readable only by your account.
 - **Reports contain spend figures and project names.** Think before sharing one. `nilometer explain` output also names session files and IDs.
-- **Combining machines writes to a folder you chose.** Only what the numbers need goes there: times, models, token counts, limit hits, status line readings, session and message IDs, and a hash of your Claude account. No prompts, responses, tool output, file paths, project names or working directories ([D-103](decisions.md)). Nilometer still makes no network requests; your sync provider moves the files.
+- **Combining machines writes to a folder you chose.** Only what the numbers need goes there: times, models, token counts, limit hits, status line readings, session and message IDs, and a hash of your Claude account. No prompts, responses, tool output, file paths, project names or working directories ([D-103](decisions.md)). Nilometer itself uploads nothing; your sync provider moves the files.
+
+### Keeping prices current
+
+Each version ships with Anthropic's API list prices. When a newer model has no price, its requests are left out of the amounts and counted, never priced as another model. To get newer prices without a new version:
+
+```sh
+nilometer prices update     # once, now
+nilometer prices auto on    # let each ingest check, at most once a day
+```
+
+Both download one file from [Nilometer's GitHub repository](https://github.com/MVFarinas/Nilometer/tree/prices), where every price has been checked by a person against Anthropic's pricing page. The request sends nothing about you or your usage; GitHub sees your IP address, as with any download. Automatic updates are off unless you turn them on. If a download fails, the prices you have are still used.
 
 ### Combining your machines
 
@@ -292,7 +304,7 @@ tool keeps what it read ([D-002](decisions.md)). And only token counts are compa
 depends on both tools' price tables agreeing, which is a separate question from whether the logs
 were read the same way.
 
-**This is the one command that uses the network.** It fetches a pinned ccusage through `npx`.
+**This command uses the network:** it fetches a pinned ccusage through `npx`.
 Nothing is uploaded, and nothing it downloads is used by the rest of the tool.
 
 ### Removing it, and deleting the data
@@ -384,7 +396,7 @@ Observed tokens at API list price, by month
   2026-09              $0.22  Example plan, $100.00 per month                2                  1  2026-09-01 09:00 to 2026-09-02 10:00
   Rates were read from Anthropic's pricing page on 2026-09-13; 3 requests dated before that are priced at those rates.
   Requests with cache writes of unrecorded duration, priced at the 5-minute rate (their cost is a lower bound): 1
-  Unpriced requests have no verified rate and are left out of the amounts, not counted as $0.
+  Unpriced requests have no verified rate and are left out of the amounts, not counted as $0. Newer prices: nilometer prices update.
 ```
 
 ---

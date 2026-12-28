@@ -1,0 +1,68 @@
+# Compares Anthropic's pricing page with the published price table once a day, and opens a pull request
+# when the page has a model or a price the table doesn't (D-107). It never publishes anything itself:
+# merging is a person's step, after checking each number against the page.
+#
+# The table is prices.json on the `prices` branch, which holds only that file. Installs that download
+# prices read it from there. A page this can't read fully fails the run, which GitHub reports by email.
+name: prices
+
+on:
+  schedule:
+    # Off the hour, when scheduled runs are delayed least.
+    - cron: "23 15 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: prices
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    # A fork has no `prices` branch to propose to.
+    if: github.repository == 'MVFarinas/Nilometer'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@v5
+        with:
+          ref: prices
+          path: published
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Compare the page with the table
+        run: |
+          curl -sSfL --max-time 60 -o "$RUNNER_TEMP/page.md" https://platform.claude.com/docs/en/about-claude/pricing.md
+          npx tsx scripts/prices/check-page.cli.ts "$RUNNER_TEMP/page.md" published/prices.json "$RUNNER_TEMP/body.md"
+
+      - name: Propose the difference
+        working-directory: published
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git diff --quiet; then
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # One branch, replaced each day, so an unmerged proposal is updated rather than repeated.
+          git switch -c prices-proposed
+          git commit -qam "Prices: proposed from the pricing page"
+          git push -q --force origin prices-proposed
+          if [ -z "$(gh pr list --head prices-proposed --base prices --state open --json number --jq '.[].number')" ]; then
+            gh pr create --base prices --head prices-proposed --title "Prices: check against the pricing page" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh pr edit prices-proposed --body-file "$RUNNER_TEMP/body.md"
+          fi

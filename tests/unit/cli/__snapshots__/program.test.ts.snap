@@ -30,16 +30,18 @@ Commands:
                               burn-rate, api-list-price, price-by-machine.
   plan-price                  Enter or list the plan's USD list price, shown
                               beside API list price.
+  prices                      Show, update, or automatically update the API list
+                              prices the report uses.
   alias                       Count a renamed or moved project's old path under
                               its new one.
   machines                    Combine this machine's records with your other
                               machines' through a folder you already sync
                               (iCloud Drive, Dropbox, OneDrive).
   verify [options]            Compare this tool's token totals against ccusage,
-                              on your own logs. Prints a verdict and any
-                              differing days, never a path, repository name, or
-                              prompt. Downloads ccusage through npx, so it needs
-                              the network.
+                              on your own logs. Prints whether every day matched
+                              and any that differ, never a path, repository
+                              name, or prompt. Downloads ccusage through npx, so
+                              it needs the network.
   uninstall [options]         Remove the hook and restore the status line
                               setting it replaced. Recorded data is kept unless
                               --delete-data is given.
@@ -130,6 +132,52 @@ Re-entering a month replaces it.
 
 Options:
   --name <plan>      the plan's name
+  --data-dir <path>  data directory holding the database
+  -h, --help         display help for command"
+`;
+
+exports[`runCli > prints stable help for prices 1`] = `
+"Usage: nilometer prices [options] [command]
+
+Show, update, or automatically update the API list prices the report uses.
+
+Options:
+  -h, --help                display help for command
+
+Commands:
+  status [options]          Show which prices are in use, and which stored
+                            requests have none.
+  update [options]          Download the latest reviewed price table from
+                            Nilometer's GitHub repository, so new models are
+                            priced without a new version. Uses the network, and
+                            sends nothing about you or your usage.
+  auto [options] <setting>  Let each ingest download the latest price table, at
+                            most once a day. Off unless you turn it on.
+  help [command]            display help for command"
+`;
+
+exports[`runCli > prints stable help for prices auto 1`] = `
+"Usage: nilometer prices auto [options] <setting>
+
+Let each ingest download the latest price table, at most once a day. Off unless
+you turn it on.
+
+Arguments:
+  setting            on or off (choices: "on", "off")
+
+Options:
+  --data-dir <path>  data directory holding the database
+  -h, --help         display help for command"
+`;
+
+exports[`runCli > prints stable help for prices update 1`] = `
+"Usage: nilometer prices update [options]
+
+Download the latest reviewed price table from Nilometer's GitHub repository, so
+new models are priced without a new version. Uses the network, and sends nothing
+about you or your usage.
+
+Options:
   --data-dir <path>  data directory holding the database
   -h, --help         display help for command"
 `;

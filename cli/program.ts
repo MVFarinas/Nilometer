@@ -10,7 +10,7 @@
 import { randomBytes } from "node:crypto";
 import { dirname } from "node:path";
 
-import { Command, CommanderError } from "commander";
+import { Argument, Command, CommanderError } from "commander";
 
 import { SchemaVersionError, transaction } from "../core/db/database.js";
 
@@ -22,13 +22,19 @@ import {
   describeMachineList,
   describeMachinesStep,
 } from "./machines.js";
+import {
+  describeAutomatic,
+  describePriceStatus,
+  describePriceUpdate,
+  describePricesStep,
+} from "./prices.js";
 import { DiscoveryError } from "../core/ingest/discover.js";
 import {
   type DataDeletion,
   deleteDataFiles,
   describeTightened,
 } from "../core/install/private-files.js";
-import { packageVersion } from "../core/install/locations.js";
+import { packageVersion, resolveDataDir } from "../core/install/locations.js";
 import { InstallRecordError } from "../core/install/record.js";
 import {
   type PlanDatabaseOptions,
@@ -41,6 +47,13 @@ import {
   withPlanDatabase,
 } from "../core/plans/plan-prices.js";
 import { PriceTableError } from "../core/pricing/prices.js";
+import {
+  currentPrices,
+  readUpdateSetting,
+  setAutomatic,
+  unpricedModels,
+  updatePrices,
+} from "../core/pricing/update.js";
 import {
   type InitOutcome,
   type InstallOptions,
@@ -107,6 +120,11 @@ export interface CliDeps {
    * tests so the command can be exercised without npx (D-064).
    */
   readonly runCcusage?: () => string;
+  /**
+   * Downloads the published price table; defaults to the real one, which uses the network. Overridden
+   * in tests so none of them does (D-107).
+   */
+  readonly downloadPrices?: () => string;
   /** IANA zone the report shows times in: the machine's zone (D-007). */
   readonly timeZone: string;
   /**
@@ -373,6 +391,7 @@ export function toIngestOptions(
     full: flags.full === true,
     packageRoot: deps.packageRoot,
     now: deps.now,
+    downloadPrices: deps.downloadPrices,
   };
 }
 
@@ -402,6 +421,7 @@ export function describeIngest(outcome: IngestCommandOutcome): string[] {
     ),
     `Reported for review: ${totals.malformedLines} malformed log lines${run.unreadable === 0 ? "" : `, ${run.unreadable} files or folders that couldn't be read this run (skipped)`}.`,
     ...describeMachinesStep(outcome.machines),
+    ...describePricesStep(outcome.prices),
     ...optionalLine(describeTightened(outcome.permissionsTightened)),
     `Database: ${outcome.databasePath}`,
   ];
@@ -1116,6 +1136,97 @@ export function buildProgram(deps: CliDeps, setExitCode: (code: number) => void)
       );
     });
 
+  // D-107: prices for new models without a new release.
+  const prices = program
+    .command("prices")
+    .description("Show, update, or automatically update the API list prices the report uses.");
+
+  /**
+   * Finds the package's price table and the data directory a downloaded one is kept in.
+   * @param flags - Parsed flags.
+   * @returns Both locations.
+   */
+  const priceLocations = (flags: PlanPriceFlags) => {
+    const { home, env, dataDirOverride } = toPlanDatabaseOptions(flags, deps);
+    return {
+      packageRoot: deps.packageRoot,
+      dataDir: resolveDataDir({ home, env, override: dataDirOverride }),
+    };
+  };
+
+  prices
+    .command("status")
+    .description("Show which prices are in use, and which stored requests have none.")
+    .option("--data-dir <path>", "data directory holding the database")
+    .action((flags: PlanPriceFlags) => {
+      setExitCode(
+        report(deps, () => {
+          const { result, tightened } = withPlanDatabase(
+            toPlanDatabaseOptions(flags, deps),
+            (db) => {
+              return { setting: readUpdateSetting(db), unpriced: unpricedModels(db) };
+            },
+          );
+          noteTightened(deps, tightened);
+          return {
+            exitCode: 0,
+            lines: describePriceStatus(
+              currentPrices(priceLocations(flags)),
+              result.setting,
+              result.unpriced,
+              deps.timeZone,
+            ),
+          };
+        }),
+      );
+    });
+
+  prices
+    .command("update")
+    .description(
+      "Download the latest reviewed price table from Nilometer's GitHub repository, so new models are priced without a new version. Uses the network, and sends nothing about you or your usage.",
+    )
+    .option("--data-dir <path>", "data directory holding the database")
+    .action((flags: PlanPriceFlags) => {
+      setExitCode(
+        report(deps, () => {
+          const { result, tightened } = withPlanDatabase(toPlanDatabaseOptions(flags, deps), (db) =>
+            updatePrices(db, {
+              ...priceLocations(flags),
+              now: deps.now,
+              download: deps.downloadPrices,
+            }),
+          );
+          noteTightened(deps, tightened);
+          const lines = describePriceUpdate(result);
+          // The user asked for a download, so one that didn't happen is this command failing.
+          return result.kind === "failed"
+            ? { exitCode: 1, lines: [], errors: lines }
+            : { exitCode: 0, lines };
+        }),
+      );
+    });
+
+  prices
+    .command("auto")
+    .description(
+      "Let each ingest download the latest price table, at most once a day. Off unless you turn it on.",
+    )
+    .addArgument(new Argument("<setting>", "on or off").choices(["on", "off"]))
+    .option("--data-dir <path>", "data directory holding the database")
+    .action((setting: string, flags: PlanPriceFlags) => {
+      setExitCode(
+        report(deps, () => {
+          const automatic = setting === "on";
+          const { tightened } = withPlanDatabase(toPlanDatabaseOptions(flags, deps), (db) => {
+            setAutomatic(db, automatic);
+          });
+          noteTightened(deps, tightened);
+          return { exitCode: 0, lines: describeAutomatic(automatic) };
+        }),
+      );
+    });
+
   // D-092: a renamed or moved project's old path counts under its new one.
   const alias = program
     .command("alias")
@@ -1255,7 +1366,7 @@ export function buildProgram(deps: CliDeps, setExitCode: (code: number) => void)
   program
     .command("verify")
     .description(
-      "Compare this tool's token totals against ccusage, on your own logs. Prints a verdict and any differing days, never a path, repository name, or prompt. Downloads ccusage through npx, so it needs the network.",
+      "Compare this tool's token totals against ccusage, on your own logs. Prints whether every day matched and any that differ, never a path, repository name, or prompt. Downloads ccusage through npx, so it needs the network.",
     )
     .option("--data-dir <path>", "data directory holding the database")
     .action((flags: LocationFlags) => {

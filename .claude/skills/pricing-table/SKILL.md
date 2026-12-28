@@ -13,9 +13,16 @@ Every studied tool shipped wrong prices. Rates come from Anthropic's published p
 
 LiteLLM's `model_prices_and_context_window.json` is useful as a **second opinion**. If it disagrees with Anthropic's page, Anthropic wins, and the disagreement goes into the commit message.
 
+## Publishing a price change (D-107)
+
+- **The `prices` branch of the public repository comes first.** Its `prices.json` is what installs download. The daily `prices` workflow opens a pull request when Anthropic's page has something it doesn't. Check every number against the page, check each model ID against a real log or the models overview, and give a changed price the date in Anthropic's release notes.
+- **Then copy that file over `core/pricing/prices.json`,** so the next release ships it. Never edit the two separately: two different files could end up with one `revision`.
+- **`revision` goes up by one with every change.** A test pins the committed rows to it. `format` changes only when a field changes meaning, because older builds then refuse the file.
+- **To check the page by hand:** save `https://platform.claude.com/docs/en/about-claude/pricing.md`, then `npx tsx scripts/prices/check-page.cli.ts <page.md> <copy of prices.json> <body.md>`. It rewrites the copy it's given.
+
 ## Where the table lives (D-020)
 
-- **Rows:** `core/pricing/prices.json`, validated by `core/pricing/prices.ts` and synced into the `prices` table on every ingest. Edit the file, never the database.
+- **Rows:** `core/pricing/prices.json`, validated by `core/pricing/prices.ts` and synced into the `prices` table on every ingest, or a downloaded copy with a higher revision (`core/pricing/update.ts`). Edit the file, never the database.
 - **`effective_from: "0000-01-01"`** means "in effect since release as far as can be verified". The pricing page publishes today's rates, not history. A real price change adds a row with the date from the announcement that states it.
 - **The cost view is `request_costs`** (migration 007). Requests it can't price carry `unpriced_reason`:
 
@@ -25,7 +32,7 @@ LiteLLM's `model_prices_and_context_window.json` is useful as a **second opinion
   | `no_price_row` | the model has no row |
   | `fast_rate_unknown` | the request used fast mode and the model has no fast rates |
   | `service_tier_not_standard` | the request's service tier isn't standard |
-  | `long_context_rate_unverified` | total input exceeds `standard_rate_max_input_tokens` |
+  | `long_context_rate_unverified` | total input exceeds `standard_rate_max_input_tokens`, and the row has no `long_context` rates or the request used fast mode (D-108) |
 
 - **`inference_geo: "us"`** multiplies every token type by 1.1 (pricing page, Claude 4.6 and later).
 - **Fast mode** rates are stored as published ($10/$50 for Opus 5 and 4.8), with caching multipliers applied to the fast input rate.
@@ -43,7 +50,7 @@ One row per `(model_id, effective_from)`:
 | `cache_write_5m_per_mtok` | explicit value, not "1.25 × input" computed in code |
 | `cache_write_1h_per_mtok` | explicit value. phuryn priced these as 5m and undercounted cache-write cost by 49% (phuryn#162) |
 | `cache_read_per_mtok` | |
-| `long_context_*` | only if Anthropic prices it, with the threshold and the rule for which tokens it applies to, written as Anthropic states it |
+| `long_context` | only if Anthropic publishes rates for prompts over `standard_rate_max_input_tokens`; they apply to the whole request (D-108) |
 | `fast_multiplier` | only if Anthropic publishes one for this model; otherwise NULL, and fast requests are reported as unpriced-fast |
 | `source_url` | page the rate was read from |
 | `verified_on` | date someone read that page |

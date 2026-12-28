@@ -1864,3 +1864,53 @@ Most entries below come from studying five existing Claude usage tools (2026-09-
   - (c) Raise it everywhere. Rejected: a test that really slows down should still fail somewhere, and on macOS and Linux the default leaves room.
 - **Decision:** (b). The per-file limits D-051 added stay, since they also cover loaded Macs.
 - **Consequence:** a Windows-only slowdown under 60 s no longer fails CI. The Windows job's run times stay in its log.
+
+## D-106: Development stays in the private repository, and each release is exported (2026-11-24)
+
+- **Status:** accepted 2026-11-24 ("I feel more comfortable developing on the private repo and then just pushing into the public one like we've been doing"). It settles plan-public R7 and changes D-054's decision.
+- **Context:** D-048 and D-054 planned to move development into the public repository at the end of the beta, leaving this one with only the material that can never be public. In practice every release since 0.1.0 has been built here and exported: the export (A20 to A22) and the public clone's pre-push scan have caught private terms each time, the last one 2026-11-21.
+- **Options:**
+  - (a) Move development to the public repository (D-054's choice). Rejected by the maintainer: the private copy is where the personal planning and real-log checks live, and working next to them is the point.
+  - (b) **Keep developing here and export each release.** Chosen. D-054 rejected it for one reason, which still holds and is now a rule instead: the export overwrites the public tree.
+- **Decision:** (b).
+- **Consequences:**
+  - **A change made only in the public repository is erased by the next export.** That includes a merged contribution or an edit made on GitHub. Before each export, the public clone is pulled, and any commit there that didn't come from an export is copied into this repository first. The staged diff after an export shows any reversal: a change undone there is one that was missed.
+  - **Contributions keep their author** only if they are copied with their authorship (for example `git am` of the contributor's patch). A plain re-typing would lose it.
+  - **The gates stay as they are:** the export's A20 to A22 checks and the public clone's pre-push scan.
+
+## D-107: Prices are published as one reviewed file, and an install downloads it only when asked (2026-12-27)
+
+- **Status:** accepted 2026-12-27 ("Is there a way for our program to automatically pull the latest models so we do not have to manually release versions every time?", then "yes start with step 1"). Refines [D-005](decisions.md); its rules for rows stand.
+- **Context:** a new price needed an npm release and an upgrade on every machine.
+  - Opus 5.6 launched 2026-12-21. By 2026-12-27 it was thousands of real requests, all left out of the amounts.
+  - **A price change was missed entirely.** Sonnet 5.5's cache reads went from $0.20 to $0.10 per million on 2026-10-07 (Anthropic's release notes). The table, read on 2026-10-04, still said $0.20 on 2026-12-27. Nothing looks at the page again once a row exists, and a wrong price shows no warning, unlike a missing one.
+- **Options:**
+  - (a) Fetch LiteLLM's table, as ccusage does. Rejected again, for D-005's reasons: no dates, and nobody checks a wrong rate before it is used.
+  - (b) Each install reads Anthropic's pricing page. Rejected: the page gives names rather than model IDs, states no dates, and a layout change would break or misprice every install at once.
+  - (c) **One reviewed `prices.json` on the public repository's `prices` branch, downloaded on request.** A daily workflow compares the page with it and opens a pull request; a person checks and merges. Chosen.
+  - (d) (c), with downloads on by default. Rejected: "no network requests when it runs" is a promise the README and SECURITY.md make, and an upgrade shouldn't change it without asking.
+- **Decision:** (c).
+  - **`nilometer prices update`** downloads the file now. **`nilometer prices auto on`** lets an ingest do it, at most once a day, counting failed attempts so a machine with no connection doesn't wait on every ingest. **`prices status`** shows what's in use and what has no price.
+  - **The request:** a fixed HTTPS address, no redirects, 5 seconds, 1 MB. It sends nothing about the user or their usage; GitHub sees the IP address, as for any download.
+  - **What's accepted:** the same validation as the committed file. Model IDs may not hold control characters, since they are printed.
+  - **Which copy wins:** `revision` goes up by one with every change, and the higher one is used whole. A merge row by row was rejected: a row removed as wrong would come back from the older copy.
+  - **`format`** goes up when a field changes meaning. A build refuses a newer format instead of ignoring what it doesn't know, which could misprice silently.
+  - **A damaged download** is passed over and named; the package's own prices still work.
+  - **The workflow proposes, never publishes.** It reads the page strictly and fails on anything it doesn't recognize. A changed price is dated the day it was seen, and the pull request says to replace that with the announced date.
+- **Consequences:**
+  - **The `prices` branch comes first.** A price is changed there, then copied into `core/pricing/prices.json` before the next release. Editing both separately could give two different files one revision. A test fails when the committed rows change without a new revision.
+  - **The release export doesn't touch the branch** (D-106): it replaces the files on `main` only.
+  - **Prices now depend on who can write to that branch.** The file is data: the worst a bad one can do is show wrong amounts, among the projections.
+
+## D-108: A prompt over a model's threshold is priced at its published higher rates (2026-12-27)
+
+- **Status:** accepted 2026-12-27. Completes audit M22, which left this for later.
+- **Context:** Claude Haiku 5.5 charges more for "a request whose prompt is over 100,000 tokens", counting cache reads and writes. The table had one set of rates per model, so such a request was reported as unpriced.
+- **Options:**
+  - (a) Leave it unpriced until a real request crosses the threshold. Rejected: the rates are published, and with D-107 the published file should be able to hold every rate on the page.
+  - (b) Two rows per model, one per tier. Rejected: a row is keyed by model and date, and every reader assumes one.
+  - (c) **An optional second set of rates on the row, `long_context`, used for the whole request when its input is over `standard_rate_max_input_tokens`.** Chosen (migration 034).
+- **Decision:** (c). The page says each request is priced on its own by its prompt length, so the higher rates apply to all its tokens, output included.
+- **Consequences:**
+  - A model with a limit and no second set stays `long_context_rate_unverified`, as before: the pre-4.6 models.
+  - Fast mode over a threshold also stays unpriced. No model publishes both, and combining the two would be a guess.

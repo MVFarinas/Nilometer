@@ -1,6 +1,7 @@
 /**
  * @file Unit tests for core/pricing/prices.ts (docs/development.md P5.1).
  */
+import { createHash } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -12,6 +13,8 @@ import {
   type PriceRow,
   PriceTableError,
   loadPriceTable,
+  parsePriceTable,
+  readPriceTable,
   syncPrices,
   validatePriceTable,
   validateRates,
@@ -31,6 +34,7 @@ const ROW = {
   cache_read: 0.2,
   fast: null,
   standard_rate_max_input_tokens: null,
+  long_context: null,
   source_url: "https://platform.claude.com/docs/en/about-claude/pricing",
   verified_on: "2026-09-13",
 };
@@ -87,6 +91,10 @@ describe("validatePriceTable", () => {
       ],
     });
     expect(rows[1]).toMatchObject({ fast, standard_rate_max_input_tokens: 200000 });
+    // A file written before D-108 has no long_context field; that means none is published.
+    expect(
+      validatePriceTable({ rows: [{ ...ROW, long_context: undefined }] })[0]?.long_context,
+    ).toBeNull();
     expect(new PriceTableError("m").name).toBe("PriceTableError");
   });
 
@@ -97,6 +105,21 @@ describe("validatePriceTable", () => {
       "an empty model",
       { rows: [{ ...ROW, model_id: "" }] },
       "rows[0].model_id must be a non-empty string",
+    ],
+    [
+      "a model ID with control characters",
+      { rows: [{ ...ROW, model_id: "claude\u001b[2J" }] },
+      "rows[0].model_id has characters a model ID can't",
+    ],
+    [
+      "over-threshold rates with no threshold",
+      { rows: [{ ...ROW, long_context: ROW }] },
+      "rows[0].long_context needs standard_rate_max_input_tokens",
+    ],
+    [
+      "invalid over-threshold rates",
+      { rows: [{ ...ROW, standard_rate_max_input_tokens: 1, long_context: { input: 1 } }] },
+      "rows[0].long_context.output must be a non-negative number",
     ],
     [
       "a bad date",
@@ -148,6 +171,8 @@ describe("loadPriceTable", () => {
     }
     expect(rows.map((row) => row.model_id)).toEqual(
       expect.arrayContaining([
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
         "claude-opus-5-5",
         "claude-opus-5",
         "claude-sonnet-5-5",
@@ -166,6 +191,32 @@ describe("loadPriceTable", () => {
     writeFileSync(path, "{ nope");
     expect(() => loadPriceTable(path)).toThrow(PriceTableError);
     expect(() => loadPriceTable(path)).toThrow("is not valid JSON");
+  });
+});
+
+describe("parsePriceTable", () => {
+  it.each([
+    [
+      "a newer format",
+      { format: 2, revision: 1, rows: [ROW] },
+      "needs a newer Nilometer (format 2)",
+    ],
+    ["no format", { revision: 1, rows: [ROW] }, "has no format this build reads"],
+    ["null", null, "has no format this build reads"],
+    ["no revision", { format: 1, rows: [ROW] }, "must have a revision"],
+    ["a fractional revision", { format: 1, revision: 1.5, rows: [ROW] }, "must have a revision"],
+    ["revision 0", { format: 1, revision: 0, rows: [ROW] }, "must have a revision"],
+  ])("refuses %s", (_name, document, message) => {
+    expect(() => parsePriceTable(JSON.stringify(document), "t")).toThrow(PriceTableError);
+    expect(() => parsePriceTable(JSON.stringify(document), "t")).toThrow(message);
+  });
+
+  it("raises the revision whenever the committed rows change (D-107)", () => {
+    // Installs use the higher revision, so changed rows under an old number would never be picked up.
+    // When this fails: add 1 to revision in prices.json, then update both values here.
+    const { revision, rows } = readPriceTable(join(ROOT, "core/pricing/prices.json"));
+    const hash = createHash("sha256").update(JSON.stringify(rows)).digest("hex").slice(0, 16);
+    expect({ revision, hash }).toEqual({ revision: 1, hash: "b66523f480c665fb" });
   });
 });
 

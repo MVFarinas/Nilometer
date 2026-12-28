@@ -1,6 +1,40 @@
 {
-  "comment": "Anthropic API list prices, USD per million tokens. Every row was read from source_url on verified_on. effective_from 0000-01-01 means in effect since release as far as can be verified (D-020). A price change adds a row; never edit a past row. See the pricing-table skill.",
+  "comment": "Anthropic API list prices, USD per million tokens. Every row was read from source_url on verified_on. effective_from 0000-01-01 means in effect since release as far as can be verified (D-020). A price change adds a row; never edit a past row. See the pricing-table skill. revision goes up by one with every change, and format only when a field changes meaning (D-107).",
+  "format": 1,
+  "revision": 1,
   "rows": [
+    {
+      "model_id": "claude-opus-5-6",
+      "effective_from": "0000-01-01",
+      "input": 4,
+      "output": 20,
+      "cache_write_5m": 5,
+      "cache_write_1h": 8,
+      "cache_read": 0.2,
+      "fast": {
+        "input": 8,
+        "output": 40,
+        "cache_write_5m": 10,
+        "cache_write_1h": 16,
+        "cache_read": 0.4
+      },
+      "standard_rate_max_input_tokens": null,
+      "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "verified_on": "2026-12-27"
+    },
+    {
+      "model_id": "claude-sonnet-5-6",
+      "effective_from": "0000-01-01",
+      "input": 2,
+      "output": 10,
+      "cache_write_5m": 2.5,
+      "cache_write_1h": 4,
+      "cache_read": 0.1,
+      "fast": null,
+      "standard_rate_max_input_tokens": null,
+      "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "verified_on": "2026-12-27"
+    },
     {
       "model_id": "claude-haiku-5-5",
       "effective_from": "0000-01-01",
@@ -11,8 +45,15 @@
       "cache_read": 0.01,
       "fast": null,
       "standard_rate_max_input_tokens": 100000,
+      "long_context": {
+        "input": 0.5,
+        "output": 2.5,
+        "cache_write_5m": 0.625,
+        "cache_write_1h": 1,
+        "cache_read": 0.05
+      },
       "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-      "verified_on": "2026-11-24"
+      "verified_on": "2026-12-27"
     },
     {
       "model_id": "claude-fable-5-2",
@@ -264,6 +305,19 @@
       "standard_rate_max_input_tokens": 200000,
       "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
       "verified_on": "2026-09-24"
+    },
+    {
+      "model_id": "claude-sonnet-5-5",
+      "effective_from": "2026-10-07",
+      "input": 2,
+      "output": 10,
+      "cache_write_5m": 2.5,
+      "cache_write_1h": 4,
+      "cache_read": 0.1,
+      "fast": null,
+      "standard_rate_max_input_tokens": null,
+      "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "verified_on": "2026-12-27"
     },
     {
       "model_id": "claude-sonnet-5-5",

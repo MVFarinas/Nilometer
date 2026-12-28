@@ -4,7 +4,8 @@
  * `prices.json` is the source of truth: committed, reviewed, and read from Anthropic's pricing page
  * on the date each row records. The loader validates every field strictly, because a wrong rate
  * silently mispriced every tool studied (D-005), and replaces the `prices` table on each ingest so a
- * correction takes effect without a migration.
+ * correction takes effect without a migration. The same checks read a downloaded copy (D-107,
+ * update.ts), so nothing reaches the database that the committed file couldn't hold.
  */
 import { readFileSync } from "node:fs";
 
@@ -34,10 +35,23 @@ export interface PriceRow extends Rates {
   readonly fast: Rates | null;
   /** Largest total input priced at standard rates; null when the full context window is standard. */
   readonly standard_rate_max_input_tokens: number | null;
+  /** Rates for the whole request once its input passes that limit; null when none are published (D-108). */
+  readonly long_context: Rates | null;
   /** Page the rates were read from. */
   readonly source_url: string;
   /** UTC day someone read that page, `YYYY-MM-DD`. */
   readonly verified_on: string;
+}
+
+/** The newest `format` this build can read: a later one may give a field a new meaning (D-107). */
+export const PRICE_FORMAT = 1;
+
+/** A whole price file: its rows and which edition it is. */
+export interface PriceTable {
+  /** Goes up by one with every change, so two copies can be ordered (D-107). */
+  readonly revision: number;
+  /** Validated rows. */
+  readonly rows: readonly PriceRow[];
 }
 
 /** A price table that fails validation. Nothing is written when this is raised. */
@@ -57,6 +71,12 @@ const RATE_FIELDS = ["input", "output", "cache_write_5m", "cache_write_1h", "cac
 
 /** A `YYYY-MM-DD` date string. */
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Characters a model ID may hold. IDs are printed to the terminal and a table can be downloaded, so
+ * control characters are refused rather than escaped at every place that prints one (D-050, D-107).
+ */
+const MODEL_ID = /^[A-Za-z0-9][\w.:@/-]*$/;
 
 /**
  * Validates a rates object.
@@ -116,6 +136,9 @@ export function validatePriceTable(document: unknown): PriceRow[] {
       return value;
     };
     const modelId = text("model_id");
+    if (!MODEL_ID.test(modelId)) {
+      throw new PriceTableError(`${where}.model_id has characters a model ID can't`);
+    }
     const effectiveFrom = text("effective_from");
     const verifiedOn = text("verified_on");
     if (!DAY.test(effectiveFrom) || !DAY.test(verifiedOn)) {
@@ -133,12 +156,19 @@ export function validatePriceTable(document: unknown): PriceRow[] {
         `${where}.standard_rate_max_input_tokens must be null or a positive integer`,
       );
     }
+    const longContext = record["long_context"] ?? null;
+    // Without a limit nothing would ever use these rates, so the row says something it doesn't mean.
+    if (longContext !== null && max === null) {
+      throw new PriceTableError(`${where}.long_context needs standard_rate_max_input_tokens`);
+    }
     return {
       model_id: modelId,
       effective_from: effectiveFrom,
       ...rates,
       fast: record["fast"] === null ? null : validateRates(record["fast"], `${where}.fast`),
       standard_rate_max_input_tokens: max,
+      long_context:
+        longContext === null ? null : validateRates(longContext, `${where}.long_context`),
       source_url: text("source_url"),
       verified_on: verifiedOn,
     };
@@ -146,21 +176,54 @@ export function validatePriceTable(document: unknown): PriceRow[] {
 }
 
 /**
- * Reads and validates the price table file.
- * @param path - Path to `prices.json`.
- * @returns Validated rows.
- * @throws {PriceTableError} If the file isn't valid JSON or fails validation.
+ * Parses a whole price file, committed or downloaded.
+ * @param text - The file's text.
+ * @param where - What to call the file in error messages.
+ * @returns Its revision and validated rows.
+ * @throws {PriceTableError} If the text isn't JSON, its format is newer than this build reads, or
+ *   the revision or any row is invalid.
  */
-export function loadPriceTable(path: string): PriceRow[] {
+export function parsePriceTable(text: string, where: string): PriceTable {
   let document: unknown;
   try {
-    document = JSON.parse(readFileSync(path, "utf8"));
+    document = JSON.parse(text);
   } catch (error) {
     throw new PriceTableError(
-      `${path} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+      `${where} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  return validatePriceTable(document);
+  const { format, revision } = (document ?? {}) as { format?: unknown; revision?: unknown };
+  // Refused, not read as far as it goes: skipping a field it doesn't know could misprice silently.
+  if (typeof format === "number" && format > PRICE_FORMAT) {
+    throw new PriceTableError(`${where} needs a newer Nilometer (format ${format})`);
+  }
+  if (format !== PRICE_FORMAT) {
+    throw new PriceTableError(`${where} has no format this build reads`);
+  }
+  if (typeof revision !== "number" || !Number.isInteger(revision) || revision < 1) {
+    throw new PriceTableError(`${where} must have a revision, a positive whole number`);
+  }
+  return { revision, rows: validatePriceTable(document) };
+}
+
+/**
+ * Reads and validates a price file.
+ * @param path - Path to the file.
+ * @returns Its revision and rows.
+ * @throws {PriceTableError} If the file isn't valid (see {@link parsePriceTable}).
+ */
+export function readPriceTable(path: string): PriceTable {
+  return parsePriceTable(readFileSync(path, "utf8"), path);
+}
+
+/**
+ * Reads and validates a price file's rows.
+ * @param path - Path to `prices.json`.
+ * @returns Validated rows.
+ * @throws {PriceTableError} If the file isn't valid (see {@link parsePriceTable}).
+ */
+export function loadPriceTable(path: string): readonly PriceRow[] {
+  return readPriceTable(path).rows;
 }
 
 /**
@@ -175,8 +238,10 @@ export function syncPrices(db: Db, rows: readonly PriceRow[]): number {
        cache_write_5m_per_mtok, cache_write_1h_per_mtok, cache_read_per_mtok,
        fast_input_per_mtok, fast_output_per_mtok, fast_cache_write_5m_per_mtok,
        fast_cache_write_1h_per_mtok, fast_cache_read_per_mtok,
-       standard_rate_max_input_tokens, source_url, verified_on)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       standard_rate_max_input_tokens, long_context_input_per_mtok, long_context_output_per_mtok,
+       long_context_cache_write_5m_per_mtok, long_context_cache_write_1h_per_mtok,
+       long_context_cache_read_per_mtok, source_url, verified_on)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   transaction(db, () => {
     // The file is the whole truth: rows removed from it must disappear from the table too.
@@ -196,6 +261,11 @@ export function syncPrices(db: Db, rows: readonly PriceRow[]): number {
         row.fast?.cache_write_1h ?? null,
         row.fast?.cache_read ?? null,
         row.standard_rate_max_input_tokens,
+        row.long_context?.input ?? null,
+        row.long_context?.output ?? null,
+        row.long_context?.cache_write_5m ?? null,
+        row.long_context?.cache_write_1h ?? null,
+        row.long_context?.cache_read ?? null,
         row.source_url,
         row.verified_on,
       );

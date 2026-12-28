@@ -273,10 +273,9 @@ describe("request_costs: rules without fixtures", () => {
     expect(cost(db, "sx/m/fable52-fast").total_usd).toBeCloseTo(0.00672, 12);
   });
 
-  it("prices Haiku 5.5 up to 100,000 prompt tokens, and leaves a longer prompt unpriced, never at the lower rate", () => {
-    // Rates read from the pricing page on 2026-11-24, when Haiku 5.5 first appeared in real logs as
-    // unpriced. A prompt over 100,000 tokens, counting cache reads and writes, pays higher rates the
-    // table doesn't store, so it is reported as unpriced rather than priced at the lower ones.
+  it("prices Haiku 5.5 up to 100,000 prompt tokens, and a longer prompt wholly at the higher rates", () => {
+    // Rates read from the pricing page on 2026-12-27. A prompt over 100,000 tokens, counting cache
+    // reads and writes, pays the higher rates for the whole request, not just the part above (D-108).
     const db = ingest(
       [],
       [
@@ -292,11 +291,12 @@ describe("request_costs: rules without fixtures", () => {
           output_tokens: 0,
           cache_read_input_tokens: 10000,
         }),
-        // 100,001 prompt tokens, of which 10,001 are cache reads.
+        // 100,001 prompt tokens, counting 9,001 cache reads and 1,000 cache writes.
         line("haiku55-over", "claude-haiku-5-5", {
           input_tokens: 90000,
           output_tokens: 10,
-          cache_read_input_tokens: 10001,
+          cache_read_input_tokens: 9001,
+          cache_creation: { ephemeral_5m_input_tokens: 400, ephemeral_1h_input_tokens: 600 },
         }),
       ],
     );
@@ -308,14 +308,87 @@ describe("request_costs: rules without fixtures", () => {
     expect(standard.cache_read_usd).toBeCloseTo(0.0001, 12);
     expect(standard.cache_write_5m_usd).toBeCloseTo(0.00005, 12);
     expect(standard.cache_write_1h_usd).toBeCloseTo(0.0001, 12);
-    expect(standard).toMatchObject({ unpriced_reason: null, verified_on: "2026-11-24" });
+    expect(standard).toMatchObject({ unpriced_reason: null, verified_on: "2026-12-27" });
     expect(standard.total_usd).toBeCloseTo(0.00045, 12);
     // 90000 × $0.10 = 9000, 10000 × $0.01 = 100 → 9100 µ$.
     expect(cost(db, "sx/m/haiku55-at").total_usd).toBeCloseTo(0.0091, 12);
-    expect(cost(db, "sx/m/haiku55-over")).toMatchObject({
+    // 90000 × $0.50 = 45000, 10 × $2.50 = 25, 9001 × $0.05 = 450.05, 400 × $0.625 = 250,
+    // 600 × $1 = 600 → 46325.05 µ$.
+    const over = cost(db, "sx/m/haiku55-over");
+    expect(over.input_usd).toBeCloseTo(0.045, 12);
+    expect(over.output_usd).toBeCloseTo(0.000025, 12);
+    expect(over.cache_read_usd).toBeCloseTo(0.00045005, 12);
+    expect(over.cache_write_5m_usd).toBeCloseTo(0.00025, 12);
+    expect(over.cache_write_1h_usd).toBeCloseTo(0.0006, 12);
+    expect(over.total_usd).toBeCloseTo(0.04632505, 12);
+    expect(over.unpriced_reason).toBeNull();
+  });
+
+  it("leaves fast mode over a threshold unpriced, since no rate is published for both", () => {
+    const rates = { input: 1, output: 1, cache_write_5m: 1, cache_write_1h: 1, cache_read: 1 };
+    const row: PriceRow = {
+      model_id: "claude-test",
+      effective_from: "0000-01-01",
+      ...rates,
+      fast: rates,
+      standard_rate_max_input_tokens: 100,
+      long_context: rates,
+      source_url: "https://example.test",
+      verified_on: "2026-09-01",
+    };
+    const db = ingest(
+      [],
+      [
+        line("fast-under", "claude-test", { input_tokens: 100, speed: "fast" }),
+        line("fast-over", "claude-test", { input_tokens: 101, speed: "fast" }),
+      ],
+      [row],
+    );
+    expect(cost(db, "sx/m/fast-under").unpriced_reason).toBeNull();
+    expect(cost(db, "sx/m/fast-over")).toMatchObject({
       unpriced_reason: "long_context_rate_unverified",
       total_usd: null,
     });
+  });
+
+  it("prices Opus 5.6, standard and fast, and Sonnet 5.6 at their own rows", () => {
+    // Rates read from the pricing page on 2026-12-27, after both launched on 2026-12-21.
+    const usage = {
+      input_tokens: 1000,
+      output_tokens: 200,
+      cache_read_input_tokens: 10000,
+      cache_creation: { ephemeral_5m_input_tokens: 400, ephemeral_1h_input_tokens: 500 },
+    };
+    const db = ingest(
+      [],
+      [
+        line("opus56", "claude-opus-5-6", usage),
+        line("opus56-fast", "claude-opus-5-6", { ...usage, speed: "fast" }),
+        line("sonnet56", "claude-sonnet-5-6", usage),
+      ],
+    );
+    // 1000 × $4 = 4000, 200 × $20 = 4000, 10000 × $0.20 = 2000, 400 × $5 = 2000, 500 × $8 = 4000
+    // → 16000 µ$, and every fast rate is double.
+    expect(cost(db, "sx/m/opus56").total_usd).toBeCloseTo(0.016, 12);
+    expect(cost(db, "sx/m/opus56-fast").total_usd).toBeCloseTo(0.032, 12);
+    // 1000 × $2 = 2000, 200 × $10 = 2000, 10000 × $0.10 = 1000, 400 × $2.50 = 1000, 500 × $4 = 2000
+    // → 8000 µ$.
+    expect(cost(db, "sx/m/sonnet56").total_usd).toBeCloseTo(0.008, 12);
+  });
+
+  it("prices Sonnet 5.5 cache reads at the rate in effect on each request's UTC day", () => {
+    // Anthropic's release notes: $0.20 to $0.10 per million on 2026-10-07, everything else unchanged.
+    const usage = { cache_read_input_tokens: 1000000, output_tokens: 100 };
+    const db = ingest(
+      [],
+      [
+        line("before", "claude-sonnet-5-5", usage, "2026-10-06T23:59:59Z"),
+        line("after", "claude-sonnet-5-5", usage, "2026-10-07T00:00:00Z"),
+      ],
+    );
+    // 1000000 × $0.20 = 0.2 or × $0.10 = 0.1; 100 × $10 = 0.001.
+    expect(cost(db, "sx/m/before").total_usd).toBeCloseTo(0.201, 12);
+    expect(cost(db, "sx/m/after").total_usd).toBeCloseTo(0.101, 12);
   });
 
   it("prices every older and limited-access model at its own rates, by alias and by snapshot ID", () => {
@@ -453,6 +526,7 @@ describe("request_costs: rules without fixtures", () => {
       cache_read: 0,
       fast: null,
       standard_rate_max_input_tokens: null,
+      long_context: null,
       source_url: "https://example.test/pricing",
       verified_on: "2026-09-13",
     };
@@ -492,6 +566,7 @@ describe("the note on requests dated before their rate was read", () => {
       cache_read: 0,
       fast: null,
       standard_rate_max_input_tokens: null,
+      long_context: null,
       source_url: "https://example.test/pricing",
     };
     const db = ingest(

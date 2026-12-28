@@ -182,6 +182,7 @@ describe("describeIngest", () => {
   /** An outcome with every count distinct, so each appears in a known place. */
   const outcome: IngestCommandOutcome = {
     machines: { kind: "off" },
+    prices: { update: null, problem: null },
     databasePath: "/d/usage.db",
     roots: ["/h/.claude", "/alt"],
     run: {
@@ -264,6 +265,7 @@ describe("describeIngest wording", () => {
   function outcomeWith(run: Partial<IngestCommandOutcome["run"]>): IngestCommandOutcome {
     return {
       machines: { kind: "off" },
+      prices: { update: null, problem: null },
       databasePath: "/d/usage.db",
       roots: ["/h/.claude"],
       run: {
@@ -741,11 +743,62 @@ describe("runCli", () => {
     ["plan-price set"],
     ["plan-price list"],
     ["alias set"],
+    ["prices"],
+    ["prices update"],
+    ["prices auto"],
     ["uninstall"],
   ])("prints stable help for %s", (command) => {
     const { deps, out } = testDeps();
     expect(runCli([...command.split(" "), "--help"], deps)).toBe(0);
     expect(out.join("\n")).toMatchSnapshot();
+  });
+
+  it("uses no banned wording in any command's help (D-012)", () => {
+    // The guard covered the report and the page, but not help text, so `verify --help` said "verdict"
+    // until 2026-11-24. Lines are joined first, so a phrase wrapped across two lines is still found.
+    const commands = [
+      [],
+      ["init"],
+      ["ingest"],
+      ["report"],
+      ["view"],
+      ["explain"],
+      ["plan-price"],
+      ["plan-price", "set"],
+      ["plan-price", "list"],
+      ["alias"],
+      ["alias", "set"],
+      ["alias", "list"],
+      ["alias", "remove"],
+      ["machines"],
+      ["machines", "folder"],
+      ["machines", "list"],
+      ["machines", "leave"],
+      ["prices"],
+      ["prices", "status"],
+      ["prices", "update"],
+      ["prices", "auto"],
+      ["verify"],
+      ["uninstall"],
+    ];
+    for (const command of commands) {
+      const { deps, out } = testDeps();
+      expect(runCli([...command, "--help"], deps)).toBe(0);
+      expectNoBannedWording([out.join(" ").replace(/\s+/g, " ")]);
+    }
+  });
+
+  it("uses no banned wording in what `prices` says (D-012, D-107)", () => {
+    const { deps, out, err } = testDeps();
+    ingestFixture06(deps);
+    // An invalid answer, so the failed-update message is covered without the network.
+    const offline: CliDeps = { ...deps, downloadPrices: () => "not a price table" };
+    for (const args of ["prices status", "prices auto on", "prices auto off"]) {
+      expect(runCli(args.split(" "), offline)).toBe(0);
+    }
+    expect(runCli(["prices", "update"], offline)).toBe(1);
+    expect(err.join("\n")).toContain("Prices: not updated");
+    expectNoBannedWording([...out, ...err]);
   });
 
   it("exits non-zero for an unknown command and explains on stderr", () => {

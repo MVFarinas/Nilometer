@@ -816,7 +816,7 @@ export function renderProjected(
   }
   if (months.some((row) => row.unpriced_requests > 0)) {
     lines.push(
-      "  Unpriced requests have no verified rate and are left out of the amounts, not counted as $0.",
+      "  Unpriced requests have no verified rate and are left out of the amounts, not counted as $0. Newer prices: nilometer prices update.",
     );
   }
   if (months.every((row) => row.plan_name === null)) {

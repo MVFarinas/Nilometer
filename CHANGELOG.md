@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0 (2026-12-27)
+
+- **New prices without a new version:** `nilometer prices update` downloads the latest price table from this repository, and `nilometer prices auto on` lets each ingest check for one, at most once a day. It's off unless you turn it on, and it sends nothing about you or your usage. `nilometer prices status` shows which prices are in use and which requests have none.
+- **Claude Opus 5.6 and Claude Sonnet 5.6 are priced:** Opus 5.6 at $4 / $20 per million input and output tokens, with cache writes at $5 (5 minutes) and $8 (1 hour), cache reads at $0.20, and fast mode at $8 / $40. Sonnet 5.6 at $2 / $10, with cache writes at $2.50 and $4 and cache reads at $0.10. Rates were read from Anthropic's pricing page on 2026-12-27.
+- **Claude Sonnet 5.5 cache reads were overpriced from 2026-10-07:** Anthropic lowered them that day from $0.20 to $0.10 per million tokens, and the table missed it. Requests from that day on now use the lower price; earlier ones keep the price in effect then.
+- **Claude Haiku 5.5 prompts over 100,000 tokens are priced** at their published higher rates, instead of being reported as unpriced.
+- **`verify --help`** says it prints whether every day matched, instead of calling that a verdict. Every command's help is now checked for the wording the report avoids.
+
 ## 0.3.2 (2026-11-24)
 
 - **Claude Haiku 5.5 is priced:** $0.10 / $0.50 per million input and output tokens, with cache writes at $0.125 (5 minutes) and $0.20 (1 hour), and cache reads at $0.01. These are its rates for prompts up to 100,000 tokens, counting cache reads and writes. A longer prompt pays higher rates, and Nilometer reports it as unpriced rather than pricing it at the lower ones. Rates were read from Anthropic's pricing page on 2026-11-24.
