@@ -1822,7 +1822,7 @@ Most entries below come from studying five existing Claude usage tools (2026-09-
   - (b) Append-only segments (plan-v2 V4.2). Rejected: an on-demand export needs no sequence numbers, and one file per machine can't produce a sync conflict, because only that machine writes it.
   - (c) Encrypted exports. Not in the first version: the file holds counts, times and model names, and encryption needs a key shared between machines, which brings back the pairing step. Reconsidered if an export ever carries repository names or paths.
 - **Decision:** (a), amended as built (2026-11-07, step G7.1):
-  - **What a file holds:** this machine's own stored lines, each scrubbed to the fields the classifier and the views read (`core/machines/scrub.ts`), in a gzip file per kind (`logs`, `readings`) and per month of first reading. An export rewrites only the months that gained lines, so after the first export one small file changes per ingest.
+  - **What a file holds:** this machine's own stored lines, each scrubbed to the fields the classifier and the views read (`core/machines/scrub.ts`), in a gzip file per kind (`logs`, `readings`) and per month of first reading. An export rewrites only the months that gained lines, so after the first export one small file changes per ingest. (Since D-110 it adds the new lines rather than rewriting the month.)
     - **Why lines, not view rows:** another machine then reads them with the same classifier and views as its own logs, and every rule (D-001 dedup, D-021 position, D-076 attachments, D-077 continuations) applies unchanged.
     - **Proof on real data:** all 268,937 lines on the Mac were scrubbed into a fresh database, and every compared observed and projected view came out identical, requests, readings, lockouts, positions and costs included. Two simulated machines, one with the real database and one empty, then gave identical views end to end. The only exception was the plan-price views, since plan prices are entered per machine.
     - **Size:** 132 MB of scrubbed lines for four months of heavy use, 16 MB compressed.
@@ -1914,3 +1914,43 @@ Most entries below come from studying five existing Claude usage tools (2026-09-
 - **Consequences:**
   - A model with a limit and no second set stays `long_context_rate_unverified`, as before: the pre-4.6 models.
   - Fast mode over a threshold also stays unpriced. No model publishes both, and combining the two would be a guess.
+
+## D-109: The page is built without rereading log text, and draws a window's chart when it's opened (2026-12-28)
+
+- **Status:** accepted 2026-12-28. Step M25. Continues [D-096](decisions.md), whose 6.5 s page had grown to 23 s, or 35 s on an uncached database, after two more months of data.
+- **Context, from a profile of a real 9.5 GB database:**
+  - **An alias made one lookup run once per request.** `request_repositories` (D-092) finds the kind of an alias's target in a subquery. SQLite ran it again for every aliased request, scanning every request each time: 13 s of a 23 s page.
+  - **Lists of requests read `raw_lines` only to sort by file and line.** Its rows hold each line's full text, so each request cost a disk read on an uncached database: about 17 s.
+  - **A date formatter was built for every timestamp:** 3.5 s.
+  - **Every window's chart over time was in the page, closed:** 236 charts and 55,500 table rows, over half of a 45 MB file, all built into elements on load.
+- **Options for the closed charts:**
+  - (a) Draw them in the browser from embedded data. Rejected: a second drawing of the same chart to keep equal to the first, and nothing without JavaScript (D-070).
+  - (b) Show only recent windows. Rejected: a number whose readings aren't in the page no longer resolves to them (principle 4).
+  - (c) **Keep each one's markup in `<noscript>` inside its `<details>`.** With scripting on, a browser keeps that as text until the series is opened, and the script then puts it in place. With it off, it is ordinary content. Chosen.
+- **Decision:**
+  - (c), for the series only.
+  - **Migration 035:** alias targets are computed once, and `obs_usage_events` and `machine_requests` take a request's file from the path `requests_dedup` stores. Both gain the line's place as columns.
+  - **Event locations** come from the `raw_lines_order` index alone.
+  - **One formatter per zone.**
+- **Proof:** on two copies of one real database, the old and new builds gave the same page, text report and JSON, line for line, apart from the `<noscript>` tags, the page's script and the time and place they were produced.
+- **Consequences:**
+  - The file is still about 45 MB. That's disk space, not waiting.
+  - Find-in-page doesn't reach a series that hasn't been opened.
+  - `innerHTML` is used once, on markup this program wrote and escaped.
+  - **Not addressed: the export for combined machines** rewrites the current month's file on every ingest (D-103), about 10 s late in a busy month, and `view` runs an ingest before it builds the page.
+
+## D-110: An export adds new lines to a month's file instead of rewriting it (2026-12-28)
+
+- **Status:** accepted 2026-12-28 ("yes", to the sync fix D-109 left open). Step M26. Refines [D-103](decisions.md): the files, their names, their lines and `EXPORT_FORMAT` are unchanged.
+- **Context:** any new line made an ingest read, scrub and compress the whole current month again. In a month with 235,000 lines that was most of a 15 s ingest, on every `report`, `view` and Refresh, and it grew through the month.
+- **Options:**
+  - (a) One file per day. Rejected: older versions ignore names they don't know, so every machine would have to update together, and the folder would gain files without end.
+  - (b) **Add the new lines to the month's file as one more gzip member.** Chosen. The gzip format defines a file as one or more members read as one, and Node's `gunzipSync`, which every released version reads with, does that.
+  - (c) Keep the scrubbed month in the database and only compress it again. Rejected: a second copy of every line, and compressing alone still grows with the month.
+- **Decision:** (b), with migration 036's `export_files` recording each file's hash, last line and number of members.
+  - **Only a file that is byte for byte the one last written is added to.** A missing, older or damaged one is written whole, so what a sync provider does to a file still heals itself, as it did when every export rewrote it.
+  - **Each file has its own position,** recorded after the file is written. A run stopped in between leaves a hash that doesn't match, so that file is written whole.
+  - **After 50 members they are joined into one,** from the file itself, since small members compress less well.
+  - **The file is still written to a temporary name and renamed,** so a reader never sees half of one. A provider that uploads whole files still uploads the month's; only the work on this machine shrinks.
+- **Proof:** the released 0.3.0 and 0.4.0 each read a real folder with a three-member file and stored all 667,435 lines, none missing and none extra.
+- **Consequence:** the ingest output's "lines written" now counts the lines added, not the month's.

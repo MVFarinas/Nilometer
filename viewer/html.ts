@@ -634,6 +634,9 @@ function renderSeries(series: WindowSeries, options: ChartOptions): string {
   return [
     `<details class="nm-series" data-series="${escapeHtml(key)}">`,
     `<summary>${escapeHtml(`${title}: readings over time`)}</summary>`,
+    // With the script on, a browser keeps this as text until the series opens (D-109): hundreds of
+    // closed charts were most of the page's elements. Without it, this is ordinary content.
+    "<noscript>",
     para(covers, "span"),
     plot(renderWindowSeries(series, options)),
     tableView(
@@ -641,6 +644,7 @@ function renderSeries(series: WindowSeries, options: ChartOptions): string {
       [HTML_LABELS.time, HTML_LABELS.event, HTML_LABELS.usage],
       rows.map((row) => ({ name: `${title}, ${formatInstant(row.at, zone)}`, cells: row.cells })),
     ),
+    "</noscript>",
     "</details>",
   ]
     .filter((part) => part !== "")
@@ -1892,7 +1896,9 @@ code { font-family: var(--mono); }
  * `file:line`), and opens a gauge column's series. Its pure helpers sit on a global `NM` object so
  * the unit tests can run them in Node; the DOM wiring runs only in a browser. Every value from the
  * data reaches the page through `textContent`, never `innerHTML`, so a crafted path can't inject
- * elements. It must never contain a closing-tag sequence, which a test checks.
+ * elements. The one use of `innerHTML` is a closed series' own `<noscript>` markup, which this file
+ * wrote and escaped, and which a browser without the script reads as HTML all the same (D-109).
+ * It must never contain a closing-tag sequence, which a test checks.
  */
 const PAGE_SCRIPT = `
 "use strict";
@@ -2005,12 +2011,28 @@ if (typeof document !== "undefined") {
     document.documentElement.classList.add("nm-js");
     var selected = null;
     /* Every element with events becomes reachable by keyboard; a gauge column is one stop. */
-    Array.prototype.forEach.call(document.querySelectorAll("[data-events], .nm-col"), function (el) {
-      var col = el.closest(".nm-col");
-      if (col && col !== el) { return; }
-      if (!el.hasAttribute("tabindex")) { el.setAttribute("tabindex", "0"); }
-      if (el instanceof SVGElement && !el.hasAttribute("role")) { el.setAttribute("role", "button"); }
-    });
+    function reachable(root) {
+      Array.prototype.forEach.call(root.querySelectorAll("[data-events], .nm-col"), function (el) {
+        var col = el.closest(".nm-col");
+        if (col && col !== el) { return; }
+        if (!el.hasAttribute("tabindex")) { el.setAttribute("tabindex", "0"); }
+        if (el instanceof SVGElement && !el.hasAttribute("role")) { el.setAttribute("role", "button"); }
+      });
+    }
+    reachable(document);
+    /* A series is text inside noscript until it first opens (D-109); then it becomes the page's. */
+    function fill(details) {
+      var held = details.querySelector("noscript");
+      if (!held) { return; }
+      var box = document.createElement("template");
+      box.innerHTML = held.textContent;
+      details.replaceChild(box.content, held);
+      reachable(details);
+    }
+    /* toggle doesn't bubble, so it is caught on the way down. */
+    document.addEventListener("toggle", function (e) {
+      if (e.target instanceof Element && e.target.matches("details.nm-series[open]")) { fill(e.target); }
+    }, true);
     function collect(el) {
       var lists = [];
       if (el.hasAttribute("data-events")) { lists.push(NM.parseIds(el.getAttribute("data-events"))); }
@@ -2038,7 +2060,9 @@ if (typeof document !== "undefined") {
     }
     function openSeries(key) {
       Array.prototype.forEach.call(document.querySelectorAll("details.nm-series"), function (d) {
-        d.open = d.getAttribute("data-series") === key;
+        var on = d.getAttribute("data-series") === key;
+        if (on) { fill(d); }
+        d.open = on;
       });
     }
     function activate(target) {

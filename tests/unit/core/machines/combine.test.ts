@@ -7,6 +7,7 @@
  * in any order, without storing a line twice, and never take another account's records.
  */
 import {
+  appendFileSync,
   cpSync,
   mkdirSync,
   mkdtempSync,
@@ -23,6 +24,7 @@ import { describe, expect, it, vi } from "vitest";
 import { type Db, openDatabase } from "../../../../core/db/database.js";
 import { DATABASE_FILE, runIngestCommand } from "../../../../core/ingest/command.js";
 import { SPOOL_FILE } from "../../../../core/ingest/ingest.js";
+import { MAX_PARTS } from "../../../../core/machines/export.js";
 import { FOLDER_DIR, MACHINE_FILE } from "../../../../core/machines/folder.js";
 import { readThisMachine, setFolder } from "../../../../core/machines/machines.js";
 import { loadHtmlData } from "../../../../viewer/html-data.js";
@@ -371,6 +373,172 @@ describe("combining machines", () => {
       ]),
     );
     expect(views(a)).toEqual(before);
+  });
+
+  /**
+   * A machine with one request, joined to a folder, and what the tests below do to it.
+   * @returns The folder, the machine, its log file in the folder, and the actions.
+   */
+  function growing(): {
+    shared: string;
+    b: Machine;
+    file: string;
+    add: (id: string) => void;
+    exportedLines: () => number;
+    origins: () => number;
+  } {
+    const shared = folder();
+    const b = machine(B_CASES, {
+      logs: JSON.stringify(request("grow", "g0", null, "2026-09-14T09:00:00.000Z")) + "\n",
+    });
+    join_(b, shared, "B");
+    ingest(b);
+    const db = open(b);
+    const id = readThisMachine(db)?.machineId ?? "";
+    db.close();
+    const file = join(shared, FOLDER_DIR, id, "logs-2026-09.jsonl.gz");
+    /**
+     * Reads the exported lines.
+     * @returns The file's lines, all its pieces together.
+     */
+    const lines = (): string[] =>
+      gunzipSync(readFileSync(file)).toString("utf8").trim().split("\n");
+    return {
+      shared,
+      b,
+      file,
+      add: (messageId) => {
+        appendFileSync(
+          join(b.home, ".claude", "projects", "-fixture-demo", "synthetic-links.jsonl"),
+          JSON.stringify(request("grow", messageId, null, "2026-09-14T10:00:00.000Z")) + "\n",
+        );
+      },
+      exportedLines: () => lines().length,
+      origins: () =>
+        new Set(lines().map((l) => (JSON.parse(l) as Record<string, unknown>)["nilometerLine"]))
+          .size,
+    };
+  }
+
+  /**
+   * Ingests, and reads how many lines the export wrote.
+   * @param m - The machine.
+   * @returns Lines written to the folder.
+   */
+  function linesWritten(m: Machine): number {
+    const step = ingest(m).machines;
+    return step.kind === "done" && "lines" in step.exported ? step.exported.lines : -1;
+  }
+
+  it("adds only new lines to a month's file, and another machine reads it as one file (D-110)", () => {
+    const { shared, b, file, add, exportedLines, origins } = growing();
+    const a = machine(A_CASES);
+    join_(a, shared, "A");
+    ingest(a);
+    const first = readFileSync(file);
+    const count = exportedLines();
+    add("g1");
+    expect(linesWritten(b)).toBe(1);
+    // The bytes already there are untouched: the new line is one more compressed piece after them.
+    const second = readFileSync(file);
+    expect(second.subarray(0, first.length).equals(first)).toBe(true);
+    expect(second.length).toBeGreaterThan(first.length);
+    add("g2");
+    add("g3");
+    expect(linesWritten(b)).toBe(2);
+    expect(linesWritten(b)).toBe(0);
+    expect(exportedLines()).toBe(count + 3);
+    expect(origins()).toBe(count + 3);
+    // A read the file before these; it stores exactly the three, and then nothing.
+    expect(ingest(a).machines).toMatchObject({ imported: { machines: [{ linesStored: 3 }] } });
+    expect(ingest(a).machines).toMatchObject({ imported: { machines: [{ linesStored: 0 }] } });
+  });
+
+  it.each([
+    [
+      "deleted",
+      (file: string) => {
+        rmSync(file);
+      },
+    ],
+    [
+      "replaced by an older copy",
+      (file: string, older: Buffer) => {
+        writeFileSync(file, older);
+      },
+    ],
+    [
+      "cut short",
+      (file: string) => {
+        writeFileSync(file, readFileSync(file).subarray(0, 100));
+      },
+    ],
+  ])("writes a file whole again when it was %s in the folder", (_name, damage) => {
+    const { b, file, add, exportedLines, origins } = growing();
+    const older = readFileSync(file);
+    const count = exportedLines();
+    add("g1");
+    ingest(b);
+    damage(file, older);
+    add("g2");
+    // Added to a damaged file, g1 would be missing for good.
+    expect(linesWritten(b)).toBe(count + 2);
+    expect(exportedLines()).toBe(count + 2);
+    expect(origins()).toBe(count + 2);
+  });
+
+  it("loses and repeats nothing after a run that stopped between writing a file and recording it", () => {
+    const { b, file, add, exportedLines, origins } = growing();
+    const count = exportedLines();
+    const db = open(b);
+    const rows = db.prepare("SELECT * FROM export_files").all();
+    const position = db.prepare("SELECT last_exported_line_id AS id FROM this_machine").get();
+    add("g1");
+    ingest(b);
+    // Put back what the database said before that run, leaving the file as the run left it.
+    const row = rows.find((r) => r["name"] === "logs-2026-09.jsonl.gz");
+    db.prepare(
+      "UPDATE export_files SET file_sha256 = ?, last_line_id = ?, parts = ? WHERE name = ?",
+    ).run(
+      row?.["file_sha256"] as string,
+      row?.["last_line_id"] as number,
+      row?.["parts"] as number,
+      "logs-2026-09.jsonl.gz",
+    );
+    db.prepare("UPDATE this_machine SET last_exported_line_id = ?").run(position?.["id"] as number);
+    expect(linesWritten(b)).toBe(count + 1);
+    // And stopped later still, after the file was recorded but not the whole export: nothing repeats.
+    db.prepare("UPDATE this_machine SET last_exported_line_id = ?").run(position?.["id"] as number);
+    db.close();
+    expect(linesWritten(b)).toBe(0);
+    expect([exportedLines(), origins()]).toEqual([count + 1, count + 1]);
+    expect(readFileSync(file).length).toBeGreaterThan(0);
+  });
+
+  it("joins a file's pieces once there are many, keeping every line", () => {
+    const { b, file, add, exportedLines, origins } = growing();
+    const count = exportedLines();
+    const db = open(b);
+    /**
+     * Reads how many pieces the file is recorded as having.
+     * @returns The count.
+     */
+    const parts = (): unknown =>
+      db.prepare("SELECT parts FROM export_files WHERE name = 'logs-2026-09.jsonl.gz'").get()?.[
+        "parts"
+      ];
+    db.prepare("UPDATE export_files SET parts = ?").run(MAX_PARTS - 1);
+    add("g1");
+    ingest(b);
+    expect(parts()).toBe(MAX_PARTS);
+    add("g2");
+    expect(linesWritten(b)).toBe(1);
+    expect(parts()).toBe(1);
+    db.close();
+    expect([exportedLines(), origins()]).toEqual([count + 2, count + 2]);
+    // One piece again: compressing the same lines in one go gives the same bytes.
+    const data = readFileSync(file);
+    expect(data.equals(gzipSync(gunzipSync(data)))).toBe(true);
   });
 
   it("refuses another account's machine, a forged or newer description, and ignores debris", () => {

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.1 (2026-12-28)
+
+- **The report and page are built faster,** 2.5 to 6 times on a large database: a report with its page went from 36 s to under 9 s the first time, and from 23 s to about 6 s after that. No number changed.
+- **The page opens at once however many usage windows it holds.** Each window's chart over time is drawn when you open it, instead of all of them on load. Without JavaScript every chart is still there.
+- **With machines combined, an ingest no longer rewrites the whole month's file:** it adds the new lines, in about 3 s instead of 15 on a busy month. Machines still on 0.3.0 or 0.4.0 read the files as before.
+- **Development:** vite, cross-spawn, minimatch and semver updated to close advisories in the development tools. The installed package is unaffected.
+
 ## 0.4.0 (2026-12-27)
 
 - **New prices without a new version:** `nilometer prices update` downloads the latest price table from this repository, and `nilometer prices auto on` lets each ingest check for one, at most once a day. It's off unless you turn it on, and it sends nothing about you or your usage. `nilometer prices status` shows which prices are in use and which requests have none.

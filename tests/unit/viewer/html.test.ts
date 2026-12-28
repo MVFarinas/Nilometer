@@ -680,6 +680,26 @@ describe("the sections", () => {
     );
   });
 
+  it("holds each closed series in noscript, all but its summary, and fills it on opening (D-109)", () => {
+    const html = renderHtmlReport(DATA);
+    const series = section(html, "nm-gauge").split('<details class="nm-series"').slice(1);
+    expect(series).toHaveLength(3);
+    for (const one of series) {
+      const start = one.indexOf("<noscript>");
+      const end = one.indexOf("</noscript>");
+      // The summary stays outside, so the series can be found and opened; the chart and table don't.
+      expect(one.indexOf("</summary>")).toBeLessThan(start);
+      expect(one.indexOf("<svg")).toBeGreaterThan(start);
+      expect(one.lastIndexOf("</table>", end)).toBeGreaterThan(start);
+      expect(one.split("<noscript>")).toHaveLength(2);
+    }
+    // Nothing else hides there, and both ways of opening a series fill it.
+    expect(html.split("<noscript>")).toHaveLength(4);
+    const script = html.slice(html.lastIndexOf("<script>"));
+    expect(script).toContain('e.target.matches("details.nm-series[open]")) { fill(e.target); }');
+    expect(script).toContain("if (on) { fill(d); }");
+  });
+
   it("lists a window's readings and hits in time order, each cell carrying its event", () => {
     const body = tbody(
       renderHtmlReport(DATA),

@@ -3,13 +3,15 @@
  *
  * Each of this machine's stored lines is scrubbed (core/machines/scrub.ts) and written to a gzip file
  * for its kind and the month it was first read. Only months that gained lines since the last export
- * are rewritten, so after the first export a sync provider moves one small file per ingest. Each file
- * is written to a temporary name and renamed, so another machine reads the old file or the new one,
- * never half of one. Lines read from other machines are never exported again.
+ * change, and they gain only those lines: a gzip file may hold several compressed pieces, read as one,
+ * so new lines are one more piece at the end (D-110). Each file is written to a temporary name and
+ * renamed, so another machine reads the old file or the new one, never half of one. Lines read from
+ * other machines are never exported again.
  */
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { gzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
 
 import { type Db, blobBytes } from "../db/database.js";
 import type { SourceKind } from "../ingest/store.js";
@@ -43,9 +45,9 @@ export interface ExportOptions {
 
 /** What an export did. */
 export interface ExportSummary {
-  /** Files rewritten, by name. */
+  /** Files changed, by name. */
   readonly files: readonly string[];
-  /** Lines written across those files. */
+  /** Lines written to those files: the new ones, or a whole file's when it was written again. */
   readonly lines: number;
   /** Lines not sent on because they're malformed; they stay reported on this machine. */
   readonly notSent: number;
@@ -66,6 +68,63 @@ export function writeAtomically(path: string, data: Buffer | string): void {
   const temporary = `${path}.${process.pid}.tmp`;
   writeFileSync(temporary, data, { mode: PRIVATE_FILE_MODE });
   renameSync(temporary, path);
+}
+
+/**
+ * How many pieces a file may hold before they are joined. Each piece is compressed on its own, so many
+ * small ones take more room than one; joining reads no stored line, only the file itself.
+ */
+export const MAX_PARTS = 50;
+
+/** One `export_files` row: a file as this machine last wrote it. */
+interface WrittenFile {
+  /** Its SHA-256. */
+  readonly sha: string;
+  /** The highest local line it covers. */
+  readonly lastLineId: number;
+  /** Its compressed pieces. */
+  readonly parts: number;
+}
+
+/**
+ * Hashes a file's contents.
+ * @param data - The contents.
+ * @returns SHA-256, lowercase hex.
+ */
+function sha256(data: Buffer): string {
+  return createHash("sha256").update(data).digest("hex");
+}
+
+/**
+ * Reads a file this machine wrote, if it's still exactly what was written.
+ *
+ * A sync provider can delete a file, restore an old version, or leave a damaged one. Adding to any of
+ * those would lose the missing lines for good, so only a file with the recorded hash is added to.
+ * @param db - Open, migrated database.
+ * @param path - The file.
+ * @param name - Its name, the row's key.
+ * @returns Its contents and row, or null when it must be written whole.
+ */
+function readUnchanged(
+  db: Db,
+  path: string,
+  name: string,
+): { data: Buffer; written: WrittenFile } | null {
+  const written = db
+    .prepare(
+      "SELECT file_sha256 AS sha, last_line_id AS lastLineId, parts FROM export_files WHERE name = ?",
+    )
+    .get(name) as unknown as WrittenFile | undefined;
+  if (written === undefined) {
+    return null;
+  }
+  let data: Buffer;
+  try {
+    data = readFileSync(path);
+  } catch {
+    return null;
+  }
+  return sha256(data) === written.sha ? { data, written } : null;
 }
 
 /**
@@ -95,14 +154,24 @@ export function exportThisMachine(db: Db, options: ExportOptions): ExportSummary
     .all(since) as { kind: SourceKind; month: string }[];
   const lines = db.prepare(
     `SELECT l.content_hash AS hash, f.relative_path AS path, l.bytes AS bytes ${LOCAL_LINES}
-     AND f.kind = ? AND substr(r.started_at, 1, 7) = ? ORDER BY l.id`,
+     AND l.id > ? AND f.kind = ? AND substr(r.started_at, 1, 7) = ? ORDER BY l.id`,
+  );
+  const remember = db.prepare(
+    `INSERT INTO export_files (name, file_sha256, last_line_id, parts) VALUES (?, ?, ?, ?)
+     ON CONFLICT (name) DO UPDATE SET file_sha256 = excluded.file_sha256,
+       last_line_id = excluded.last_line_id, parts = excluded.parts`,
   );
   const files: string[] = [];
   let written = 0;
   let notSent = 0;
   for (const { kind, month } of months) {
+    const name = exportFileName(kind, month);
+    const path = join(dir, name);
+    // since is 0 for a folder that is new to this machine, whose old rows describe another folder.
+    const current = since === 0 ? null : readUnchanged(db, path, name);
     const out: string[] = [];
-    for (const row of lines.iterate(kind, month) as Iterable<{
+    // The file's own position, not since: after a run that stopped between two files, they differ.
+    for (const row of lines.iterate(current?.written.lastLineId ?? 0, kind, month) as Iterable<{
       hash: string;
       path: string;
       bytes: Uint8Array;
@@ -114,8 +183,22 @@ export function exportThisMachine(db: Db, options: ExportOptions): ExportSummary
         out.push(scrubbed);
       }
     }
-    const name = exportFileName(kind, month);
-    writeAtomically(join(dir, name), gzipSync(out.map((line) => `${line}\n`).join("")));
+    const added = Buffer.from(out.map((line) => `${line}\n`).join(""), "utf8");
+    let data: Buffer;
+    let parts = 1;
+    if (current === null) {
+      data = gzipSync(added);
+    } else if (current.written.parts >= MAX_PARTS) {
+      // No size limit: the hash says this is the file this machine wrote, not untrusted input.
+      const whole = gunzipSync(current.data);
+      data = gzipSync(Buffer.concat([whole, added]));
+    } else {
+      data = Buffer.concat([current.data, gzipSync(added)]);
+      parts = current.written.parts + 1;
+    }
+    writeAtomically(path, data);
+    // After the file: if this never runs, the hash won't match and the file is written whole.
+    remember.run(name, sha256(data), top, parts);
     files.push(name);
     written += out.length;
   }

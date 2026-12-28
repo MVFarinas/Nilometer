@@ -68,6 +68,19 @@ import {
 const CANONICAL = "l.source_file_id, l.first_run_id, l.line_number";
 
 /**
+ * The same order for a view aliased `e` that carries its line's place itself (migration 035), so
+ * listing every request doesn't read `raw_lines`, whose rows hold each line's full text (D-109).
+ */
+const REQUEST_ORDER = "e.source_file_id, e.first_run_id, e.line_number";
+
+/** Joins a request aliased `e` to its line's place, from the stored request row (D-109). */
+const REQUEST_PLACE = `JOIN requests_dedup d ON d.raw_line_id = e.raw_line_id
+         JOIN source_files f ON f.root = d.root AND f.relative_path = d.relative_path`;
+
+/** The canonical raw line order over {@link REQUEST_PLACE}. */
+const PLACE_ORDER = "f.id, d.first_run_id, d.line_number";
+
+/**
  * Two CTEs, for the head of a `WITH`: `columns`, the gauge's columns, and `placed`, every row of
  * `obs_limit_hits_events` with the reset of the column that holds it (`column_reset_at_utc`, null
  * when none does). Shared text, so the columns' hits and the count of hits in no column come from
@@ -730,9 +743,8 @@ function loadModels(db: Db): ModelBar[] {
     .prepare(
       `WITH members AS (
          -- obs_usage_events is the set obs_usage_by_model counts, so the IDs re-add to its numbers.
-         SELECT e.model, json_group_array(e.raw_line_id ORDER BY ${CANONICAL}) AS request_ids
+         SELECT e.model, json_group_array(e.raw_line_id ORDER BY ${REQUEST_ORDER}) AS request_ids
          FROM obs_usage_events e
-         JOIN raw_lines l ON l.id = e.raw_line_id
          GROUP BY e.model
        )
        SELECT m.model, m.requests, m.output_tokens, COALESCE(x.request_ids, '[]') AS request_ids
@@ -762,9 +774,8 @@ function loadRepos(db: Db): RepoBar[] {
          -- obs_usage_events is the set obs_usage_by_repo counts, grouped the same way, so each
          -- list's IDs re-add to its row. explain by-repo matches on the same two columns.
          SELECT e.repository, e.repo_kind,
-           json_group_array(e.raw_line_id ORDER BY ${CANONICAL}) AS request_ids
+           json_group_array(e.raw_line_id ORDER BY ${REQUEST_ORDER}) AS request_ids
          FROM obs_usage_events e
-         JOIN raw_lines l ON l.id = e.raw_line_id
          GROUP BY e.repository, e.repo_kind
        )
        SELECT r.repository, r.repo_kind, r.requests, r.output_tokens,
@@ -812,9 +823,9 @@ function loadMachines(db: Db): {
       db
         .prepare(
           // machine_requests is the set both per-machine views count, grouped the same way.
-          `SELECT r.machine_id, json_group_array(r.raw_line_id ORDER BY ${CANONICAL}) AS ids
-           FROM machine_requests r JOIN raw_lines l ON l.id = r.raw_line_id
-           GROUP BY r.machine_id`,
+          `SELECT e.machine_id, json_group_array(e.raw_line_id ORDER BY ${REQUEST_ORDER}) AS ids
+           FROM machine_requests e
+           GROUP BY e.machine_id`,
         )
         .all() as { machine_id: string; ids: string }[]
     ).map((row) => [row.machine_id, parseIds(row.ids)]),
@@ -929,12 +940,12 @@ function loadMonths(db: Db): MonthBar[] {
          -- unpriced_reason test as its counts, so each month's lists have exactly priced_requests
          -- and unpriced_requests IDs, and the priced list re-adds to its price.
          SELECT strftime('%Y-%m', e.timestamp_utc, 'localtime') AS month,
-           json_group_array(e.raw_line_id ORDER BY ${CANONICAL})
+           json_group_array(e.raw_line_id ORDER BY ${PLACE_ORDER})
              FILTER (WHERE e.unpriced_reason IS NULL) AS request_ids,
-           json_group_array(e.raw_line_id ORDER BY ${CANONICAL})
+           json_group_array(e.raw_line_id ORDER BY ${PLACE_ORDER})
              FILTER (WHERE e.unpriced_reason IS NOT NULL) AS unpriced_ids
          FROM request_costs e
-         JOIN raw_lines l ON l.id = e.raw_line_id
+         ${REQUEST_PLACE}
          WHERE e.timestamp_utc IS NOT NULL
          GROUP BY month
        )
@@ -987,7 +998,9 @@ function loadEvents(db: Db, ids: readonly number[]): EventTable {
            WHEN 'spool' THEN strftime('%Y-%m-%dT%H:%M:%fZ', s.captured_at_s, 'unixepoch')
            ELSE p.timestamp_utc
          END AS at_utc
-       FROM raw_lines l
+       -- The index alone holds a line's place, so this never reads the rows, which hold each line's
+       -- full text: on an uncached database that was one disk read per event (D-109).
+       FROM raw_lines l INDEXED BY raw_lines_order
        JOIN source_files f ON f.id = l.source_file_id
        LEFT JOIN parsed_lines p ON p.raw_line_id = l.id
        LEFT JOIN status_readings s ON s.raw_line_id = l.id
@@ -1023,22 +1036,22 @@ function loadEvents(db: Db, ids: readonly number[]): EventTable {
 function loadPriceNotes(db: Db): PriceNotes {
   const readings = db
     .prepare(
-      `SELECT c.verified_on, COUNT(*) AS requests,
-         json_group_array(c.raw_line_id ORDER BY ${CANONICAL}) AS ids
-       FROM request_costs c
-       JOIN raw_lines l ON l.id = c.raw_line_id
-       WHERE c.timestamp_utc IS NOT NULL AND c.unpriced_reason IS NULL AND c.day_utc < c.verified_on
-       GROUP BY c.verified_on
-       ORDER BY c.verified_on`,
+      `SELECT e.verified_on, COUNT(*) AS requests,
+         json_group_array(e.raw_line_id ORDER BY ${PLACE_ORDER}) AS ids
+       FROM request_costs e
+       ${REQUEST_PLACE}
+       WHERE e.timestamp_utc IS NOT NULL AND e.unpriced_reason IS NULL AND e.day_utc < e.verified_on
+       GROUP BY e.verified_on
+       ORDER BY e.verified_on`,
     )
     .all() as { verified_on: string; requests: number; ids: string }[];
   const lower = db
     .prepare(
       // Ungrouped, this always returns one row, with [] for no rows.
-      `SELECT COUNT(*) AS requests, json_group_array(c.raw_line_id ORDER BY ${CANONICAL}) AS ids
-       FROM request_costs c
-       JOIN raw_lines l ON l.id = c.raw_line_id
-       WHERE c.timestamp_utc IS NOT NULL AND c.is_lower_bound = 1`,
+      `SELECT COUNT(*) AS requests, json_group_array(e.raw_line_id ORDER BY ${PLACE_ORDER}) AS ids
+       FROM request_costs e
+       ${REQUEST_PLACE}
+       WHERE e.timestamp_utc IS NOT NULL AND e.is_lower_bound = 1`,
     )
     .get() as { requests: number; ids: string };
   return {

@@ -146,6 +146,19 @@ describe("an alias in the repository totals (D-092)", () => {
     ]);
   });
 
+  it("looks each alias up once and never reads a line's full text to place a request (D-109)", () => {
+    setAlias(db, { from: "/old/name", to: "/work/new" }, clock);
+    const plan = db
+      .prepare("EXPLAIN QUERY PLAN SELECT * FROM obs_usage_by_repo")
+      .all()
+      .map((row) => String(row["detail"]));
+    // Results are the same either way, so only the plan shows it: without this, every aliased
+    // request rescanned every request, 4 s per read on real data.
+    expect(plan).toContain("MATERIALIZE targets");
+    // Aliased l wherever it is joined: raw_lines rows hold gigabytes, and were read once a request.
+    expect(plan.filter((detail) => /^(SCAN|SEARCH) l\b/.test(detail))).toEqual([]);
+  });
+
   it("lists the moved request in explain by-repo with its old path, and re-sums", () => {
     setAlias(db, { from: "/old/name", to: "/work/new" }, clock);
     const group = explain(db, "by-repo").groups.find((g) => g.title.startsWith("/work/new"));

@@ -110,13 +110,23 @@ interface LocalParts {
 }
 
 /**
- * Reads an instant's local date and time in a zone.
- * @param iso - ISO-8601 instant.
- * @param timeZone - IANA zone.
- * @returns Date and time parts.
+ * One formatter per zone. Building one costs far more than using it, and a page formats tens of
+ * thousands of instants: about 3.5 s of a real page was spent building them (D-109).
  */
-function localParts(iso: string, timeZone: string): LocalParts {
-  const parts = new Intl.DateTimeFormat("en-US", {
+const FORMATTERS = new Map<string, Intl.DateTimeFormat>();
+
+/**
+ * Finds or builds a zone's formatter.
+ * @param timeZone - IANA zone.
+ * @returns The formatter for that zone's local date and time.
+ * @throws {RangeError} If the zone isn't one the platform knows.
+ */
+function formatterFor(timeZone: string): Intl.DateTimeFormat {
+  const known = FORMATTERS.get(timeZone);
+  if (known !== undefined) {
+    return known;
+  }
+  const formatter = new Intl.DateTimeFormat("en-US", {
     timeZone,
     year: "numeric",
     month: "2-digit",
@@ -124,7 +134,19 @@ function localParts(iso: string, timeZone: string): LocalParts {
     hour: "2-digit",
     minute: "2-digit",
     hourCycle: "h23",
-  }).formatToParts(new Date(iso));
+  });
+  FORMATTERS.set(timeZone, formatter);
+  return formatter;
+}
+
+/**
+ * Reads an instant's local date and time in a zone.
+ * @param iso - ISO-8601 instant.
+ * @param timeZone - IANA zone.
+ * @returns Date and time parts.
+ */
+function localParts(iso: string, timeZone: string): LocalParts {
+  const parts = formatterFor(timeZone).formatToParts(new Date(iso));
   /**
    * Finds one part's value.
    * @param type - Part type.

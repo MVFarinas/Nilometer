@@ -76,6 +76,9 @@ describe("formatInstant", () => {
     // 2026-09-03 17:05 UTC is 12:05 CDT (UTC−5).
     expect(formatInstant("2026-09-03T17:05:00.000Z", "America/Chicago")).toBe("2026-09-03 12:05");
     expect(formatInstant("2026-09-03T00:30:00.000Z", "America/Chicago")).toBe("2026-09-02 19:30");
+    // Formatters are kept per zone (D-109): another zone between two calls changes neither.
+    expect(formatInstant("2026-09-03T17:05:00.000Z", "UTC")).toBe("2026-09-03 17:05");
+    expect(formatInstant("2026-09-03T17:05:00.000Z", "America/Chicago")).toBe("2026-09-03 12:05");
     expect(formatInstant(null, "UTC")).toBe(UNKNOWN);
     expect(formatInstant(undefined, "UTC")).toBe(UNKNOWN);
   });

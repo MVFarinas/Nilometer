@@ -281,7 +281,7 @@ From then on every ingest, and so every `report`, `view` and Refresh, writes thi
 - **Usage elsewhere is named, not numbered.** Claude.ai, the mobile app, Claude Design and computers you haven't added are in the account's window percentages and in no machine's row.
 - **Repositories stay per machine.** Another machine's requests count in the repository table as "Other machines", since no working directory is sent.
 - **Plan prices you entered stay per machine.** Enter them on each machine where you read the report.
-- **The first export is the largest:** about 16 MB for four months of heavy use. After that, each ingest rewrites only the current month's file.
+- **The first export is the largest:** about 16 MB for four months of heavy use. After that, each ingest adds only its new lines to the current month's file ([D-110](decisions.md)).
 
 ### Checking the numbers against another tool
 
