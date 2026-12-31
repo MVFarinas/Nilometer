@@ -944,7 +944,8 @@ describe("runCli", () => {
     expect(runCli(["alias", "list"], deps)).toBe(0);
     expect(runCli(["alias", "set", from, `${to}/`], deps)).toBe(0);
     expect(runCli(["alias", "list"], deps)).toBe(0);
-    const shownTo = join("~", "Projects", "renamed");
+    // Stored with "/" on Windows too, as every repository is (D-049).
+    const shownTo = "~/Projects/renamed";
     expect(out.slice(0, 2)).toEqual([
       "No aliases entered.",
       `${from} now counts under ${shownTo}.`,
