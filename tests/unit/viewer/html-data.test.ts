@@ -22,6 +22,7 @@ import { lastIngestAt, loadObserved, loadProjected } from "../../../viewer/queri
 import { ROOT, hit, ingest, request, user } from "../core/metrics/helpers.js";
 import { FIXTURE_TIME_ZONE, buildReportFixture } from "./fixture.js";
 import { HTML_FIXTURE_META, buildHtmlFixture } from "./html-fixture.js";
+import { overviewRanges } from "./overview-fixture.js";
 
 /** The fixture's session log, as stored: relative to its root, under `projects/`. */
 const LOG = "projects/-fixture-html/s1.jsonl";
@@ -289,6 +290,7 @@ describe("loadHtmlData on the shared HTML fixture (html-fixture.ts)", () => {
         autoContinuations: 0,
         firstAutoContinuationSeconds: null,
         autoContinuationEvents: [],
+        limit: "five_hour",
       },
     ]);
   });
@@ -581,6 +583,7 @@ describe("loadHtmlData on the report fixture (fixture.ts buildReportFixture)", (
         autoContinuations: 0,
         firstAutoContinuationSeconds: null,
         autoContinuationEvents: [],
+        limit: "five_hour",
         // a4 at 2026-09-01 09:00:30 in Chicago, in "Example plan"'s months from 2026-09 (D-075).
         period: {
           kind: "plan",
@@ -1430,8 +1433,14 @@ describe("loadHtmlData at the edges", () => {
       },
       afterReset: { count: 0, events: [] },
       // D-087: no reading, so no weekly window reached 75%.
+      fiveHours: {
+        windows: [],
+        ranges: ["4", "8", "all"].map((key) => ({ key, windows: 0, reached: 0, events: [] })),
+      },
       crossings: [],
       models: [],
+      // Step M27: the three date ranges are there, with nothing in them.
+      overview: overviewRanges(),
       // Step G2.1: no request, so no repository; no reading, so no open window to project; no
       // home given in the meta, so paths would print in full.
       repos: [],
@@ -1445,6 +1454,7 @@ describe("loadHtmlData at the edges", () => {
       machinePrices: [],
       // D-092: no alias entered.
       repositoryAliases: [],
+      movedFolders: [],
       burn: [],
       months: [],
       // No priced request, so no reading date has requests before it and none is a lower bound.
@@ -1530,6 +1540,7 @@ describe("loadHtmlData at the edges", () => {
         autoContinuations: 0,
         firstAutoContinuationSeconds: null,
         autoContinuationEvents: [],
+        limit: "five_hour",
       },
     ]);
     // No status line reading, so the hit's window has no gauge column to sit in, and it is

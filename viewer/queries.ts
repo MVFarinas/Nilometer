@@ -192,7 +192,7 @@ export interface ObservedReport {
   readonly weeklyCrossings: readonly CrossingRow[];
   readonly byModel: readonly ModelRow[];
   readonly byRepo: readonly RepoRow[];
-  /** The aliases the user entered, by old path (D-092): their links, listed beside the numbers they move. */
+  /** The aliases in effect, by old path (D-092, D-115), listed beside the numbers they move. */
   readonly repositoryAliases: readonly AliasRow[];
   /** Whether this machine has joined a folder (D-101): only then is usage shown by machine. */
   readonly combining: boolean;

@@ -15,47 +15,49 @@
  * Nothing here fetches or links anything: no external script, stylesheet, font, or image, so the
  * README's "makes no network requests" promise holds for a file opened in any browser.
  */
-import { formatCoverage, formatInstant, formatNumber, printable } from "./format.js";
-import {
-  REPO_BARS,
-  burnSentence,
-  renderBurnRate,
-  renderCoverage,
-  renderGauge,
-  renderLockouts,
-  renderModelBars,
-  renderMonthBars,
-  renderRepoBars,
-  renderWindowSeries,
-} from "./html-charts.js";
+import { formatInstant, formatZone, formatNumber } from "./format.js";
 import type {
-  BurnWindow,
   ChartOptions,
-  CoverageRow,
-  EventRef,
-  GaugeWindow,
   HtmlReportData,
   LockoutBar,
   ModelBar,
   MonthBar,
   PageServing,
-  PlanPeriodRef,
   RenderHtmlReport,
   RepoBar,
   Span,
-  WindowSeries,
   PriceNotes,
 } from "./html-contract.js";
 import {
-  LABELS,
-  displayPath,
-  machineName,
-  planPeriodMonths,
-  planPeriodName,
-  plural,
-  repoKindName,
-  windowName,
-} from "./render.js";
+  type Cell,
+  HTML_LABELS,
+  type Row,
+  chartSection,
+  countPara,
+  coverageOf,
+  embedJson,
+  escapeHtml,
+  eventsAttr,
+  mergeEvents,
+  numberCell,
+  para,
+  periodText,
+  repoName,
+  sourceSpan,
+  splitPara,
+  tableView,
+  textCell,
+  windowTitle,
+} from "./html-parts.js";
+import { DELTA_SCRIPT, DELTA_STYLE, renderDelta } from "./html-delta.js";
+import { LOCKOUT_STYLE, renderLockoutTimeline } from "./html-lockouts.js";
+import { PROJECTED_STYLE, renderBurnCards, renderPriceCard } from "./html-projected.js";
+import { WINDOWS_SCRIPT, WINDOWS_STYLE, renderWindows } from "./html-windows.js";
+import { OVERVIEW_SCRIPT, OVERVIEW_STYLE, renderOverview } from "./html-overview.js";
+import { LABELS, displayPath, machineName, plural, repoKindName, windowName } from "./render.js";
+
+// The tests and the text guards read these through the page they belong to.
+export { HTML_LABELS, embedJson, escapeHtml, mergeEvents } from "./html-parts.js";
 
 /** The `viewBox` width every chart is drawn at; CSS scales the SVG to its container. */
 const CHART_WIDTH = 960;
@@ -64,443 +66,18 @@ const CHART_WIDTH = 960;
 export const EVENT_LIST_LIMIT = 200;
 
 /**
- * Visible text that is new with the HTML report. The text report's wording stays in `LABELS`; these
- * follow the add-metric skill's section 2, and the banned-phrase guard reads the whole page.
- */
-export const HTML_LABELS = {
-  privacy:
-    "Privacy: this file holds session IDs and the paths of your session logs, like nilometer explain output, and it makes no network requests. Think before sharing it.",
-  // D-097 (step G6.2): the page as nilometer view serves it.
-  privacyServed:
-    "Privacy: nilometer view shows this page from your own computer (127.0.0.1) while it runs. Refresh asks it to read new log lines and rebuild the page; none of your data leaves this computer. The page holds session IDs and the paths of your session logs.",
-  refresh: "Refresh",
-  refreshHint: "Read new log lines and status line readings, then rebuild this page",
-  refreshing: "Reading new log lines and rebuilding the page",
-  refreshFailed: "Refresh failed",
-  refreshStopped: "Couldn't reach nilometer view. Is it still running in your terminal?",
-  // 2026-10-22 click-through: "What each number covers" with two bars didn't say why they differ.
-  coverage: "Where the numbers come from",
-  coverageWhy:
-    "Session logs give tokens, models and limit hits. Usage percentages come only from status line readings, so they start later: when the collector was installed.",
-  sessionLogsHold: "tokens, models, limit hits",
-  statusLineHolds: "usage windows",
-  source: "Source",
-  holds: "What it holds",
-  tableView: "Table view",
-  legendPeak: "Peak usage in the window",
-  legendLast: "Last observed usage (a lower bound)",
-  legendHit: "Locked out in this window",
-  over100: "Readings above 100% are shown as recorded.",
-  // D-087 (step G3.2): the section's heading and table columns; its sentences are the text report's.
-  crossingsHeading: "Weekly windows at 75% and 90%",
-  level: "Level",
-  firstReading: "First reading at or above",
-  usageAtReading: "Usage at that reading",
-  timeLeft: "Time left before the reset",
-  seriesHint:
-    "Select a column to show that window's readings over time and list the events behind it. Select any bar, point, count, or table cell with a number to list its events.",
-  peakAt: "Peak reading at",
-  limitHits: "Limit hits",
-  time: "Time",
-  event: "Event",
-  usage: "Observed usage",
-  reading: "Status line reading",
-  hit: "Limit hit",
-  lockoutFrom: "First limit hit",
-  lockoutUntil: "Reset",
-  lockoutElapsed: "Elapsed lockout time",
-  lockoutDefinition:
-    "Each lockout runs from its first limit hit to the window's reset; overlapping lockouts are counted once.",
-  hits: "Limit hits",
-  lockoutCaveat:
-    "Each lockout runs from its first limit hit to the window's reset. What happened during it isn't observed.",
-  noLockouts: "No lockouts in the covered span.",
-  noRequestAfter: "no request after the reset in the logs",
-  resetAfterLogs: "reset came after the logs end",
-  models: "Claude Code output tokens by model",
-  noRequests: "No Claude Code requests in the logs yet.",
-  projectedTag: "Projected",
-  legendPrice: "Observed tokens at API list price",
-  legendPlan: "Plan price entered for that month",
-  repricing:
-    "Only the plan price is a price. The bars reprice the tokens observed at API list rates; they aren't a bill, because paying per token changes how people work.",
-  // D-091: the caveat that stays beside the bars; the reasoning above is behind the section's "i".
-  notABill: "Only the plan price is a price: the bars aren't a bill.",
-  unpricedNote:
-    "Unpriced requests have no verified rate and are left out of the amounts, not counted as $0. Newer prices: nilometer prices update.",
-  planHint:
-    "To show a plan price beside these amounts: plan-price set <YYYY-MM> <usd> --name <plan>",
-  // Step G2.1 (D-084): the tabs, the overview, and the two charts new to the page.
-  tabsLabel: "Report views",
-  observedGroup: "Observed",
-  projectedGroup: "Projected: estimates, not observations",
-  tabOverview: "Overview",
-  tabWindows: "Usage windows",
-  tabInterruptions: "Interruptions",
-  tabModels: "By model",
-  tabRepos: "By repository",
-  tabMachines: "By machine",
-  tabBurn: "Burn rate",
-  tabPrice: "API list price",
-  openTab: "Open tab",
-  weeklyNow: "Weekly window, last observed usage",
-  weeklyPeak: "Highest weekly peak observed",
-  mostModel: "Most output tokens, by model",
-  mostRepo: "Most output tokens, by repository",
-  repos: "Claude Code output tokens by repository",
-  repoCaveat:
-    "Worktrees and subfolders count as their repository. A directory that no longer exists keeps its last known repository and is drawn faded.",
-  legendRepo: "Repository or folder",
-  legendGone: "Directory no longer exists",
-  legendOther: "The rest, in one bar",
-  burnObserved: "Observed readings",
-  burnProjected: "Projected at the window's average rate",
-  noOpenWindow: "No open usage window in the status line readings.",
-  lastFrom: "Last observed usage the projection starts from",
-  byPlanCaption: "Lockouts by plan period",
-  legendResumed: "Resumed by Claude Code after the reset (logged auto-continuation)",
-  resumedColumn: "Resumed by Claude Code",
-  limitProjectedFor: "Limit projected for",
-} as const;
-
-/** Which character each HTML-special character becomes. */
-const ENTITIES: Readonly<Record<string, string>> = {
-  "&": "&amp;",
-  "<": "&lt;",
-  ">": "&gt;",
-  '"': "&quot;",
-  "'": "&#39;",
-};
-
-/**
- * Makes text from the logs or a label safe to place in HTML text or a quoted attribute.
- *
- * Model names and paths come from data an attacker can influence (D-050), so the five special
- * characters become entities. Control characters are first written as visible escapes, as the text
- * report does, and anything outside printable ASCII becomes a numeric character reference, so the
- * file stays ASCII whatever the logs hold (D-063).
- * @param value - Any text.
- * @returns The escaped text; never throws.
- * @example
- * escapeHtml('a<b & "c"'); // "a&lt;b &amp; &quot;c&quot;"
- * escapeHtml("caf\u00e9"); // "caf&#xe9;"
- */
-export function escapeHtml(value: string): string {
-  // `u` so an astral character is one code point and one reference, not two broken surrogates.
-  return printable(value).replace(
-    /[&<>"']|[^ -~]/gu,
-    // A regex match is never empty, so the first code point always exists.
-    (char) => ENTITIES[char] ?? `&#x${(char.codePointAt(0) as number).toString(16)};`,
-  );
-}
-
-/**
- * Serializes data for a `<script type="application/json">` block.
- *
- * A `<` inside the JSON could close the tag early (`</script>` in a path) or open a comment, so it
- * is written as the six-character JSON escape backslash-u-003c, which JSON.parse reads back as the
- * same character. `>` and `&` become their escapes (u003e, u0026) the same way for good measure,
- * and every character outside printable ASCII is escaped as well, one UTF-16 unit at a time, which
- * is valid JSON and keeps the file ASCII (D-063).
- * @param value - Any JSON-serializable value.
- * @returns JSON text safe to place between the script tags; never throws for plain data.
- */
-export function embedJson(value: unknown): string {
-  // No `u` flag: an astral character must become its two surrogate escapes, which JSON requires.
-  return JSON.stringify(value).replace(
-    /[<>&]|[^ -~]/g,
-    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
-  );
-}
-
-/**
- * Merges event lists into one, each ID once, in ascending raw line order.
- * @param lists - Event lists, possibly overlapping.
- * @returns The union, sorted.
- */
-export function mergeEvents(...lists: readonly EventRef[]): number[] {
-  return [...new Set(lists.flat())].sort((a, b) => a - b);
-}
-
-/**
- * Builds the `data-events` attribute the page script reads (principle 4).
- * @param events - Raw line IDs.
- * @returns ` data-events="1 2 3"`, with a leading space so it can follow a tag name.
- */
-function eventsAttr(events: EventRef): string {
-  return ` data-events="${events.join(" ")}"`;
-}
-
-/**
- * States a span with the source it comes from.
- * @param source - `session logs` or `status line`, as the text report writes it.
- * @param span - The span; nulls mean no data yet.
- * @param timeZone - Display zone.
- * @returns E.g. `session logs 2026-09-03 10:00 to 13:05 (UTC)`.
- */
-function sourceSpan(source: string, span: Span, timeZone: string): string {
-  return `${source} ${formatCoverage(span.from, span.to, timeZone)}`;
-}
-
-/**
- * Finds one source's coverage.
- * @param data - Report data.
- * @param source - Which source.
- * @returns Its span, or an empty span when the source has no row.
- */
-function coverageOf(data: HtmlReportData, source: CoverageRow["source"]): Span {
-  return data.coverage.find((row) => row.source === source)?.span ?? { from: null, to: null };
-}
-
-/** One table cell: its text and, for a number, the events behind it. */
-interface Cell {
-  /** Display text, unescaped. */
-  readonly text: string;
-  /** Raw line IDs behind the value; omitted for text that isn't a measured number. */
-  readonly events?: EventRef;
-  /** True for a number, which is right-aligned. */
-  readonly numeric?: boolean;
-}
-
-/** One table row: the name the script shows for its cells, and the cells. */
-interface Row {
-  /** Names the row in an event panel's label, e.g. `5-hour window resetting 2026-09-03 13:00`. */
-  readonly name: string;
-  /** The row's cells, in column order. */
-  readonly cells: readonly Cell[];
-}
-
-/**
- * Builds a plain text cell.
- * @param text - Display text.
- * @returns The cell.
- */
-function textCell(text: string): Cell {
-  return { text };
-}
-
-/**
- * Builds a number cell that resolves to its events.
- * @param text - The formatted number.
- * @param events - Raw line IDs behind it.
- * @returns The cell.
- */
-function numberCell(text: string, events: EventRef): Cell {
-  return { text, events, numeric: true };
-}
-
-/**
- * Renders a chart's table view, readable without JavaScript and by a screen reader (D-070).
- *
- * Built here from the same data as the chart, so the table and the picture can't disagree. A cell
- * with events carries `data-events` and a label naming its column and row, so a keyboard user can
- * list the events behind any number from the table too.
- * @param caption - What the table shows.
- * @param headers - Column names.
- * @param rows - The rows.
- * @param open - True to show the table expanded, for a split a tab exists to show (D-075).
- * @returns A `<details>` holding the table, closed unless `open`.
- */
-function tableView(
-  caption: string,
-  headers: readonly string[],
-  rows: readonly Row[],
-  open = false,
-): string {
-  // A column of numbers has its header right-aligned too, over the numbers it names.
-  const head = headers
-    .map((header, column) => {
-      const numeric = rows.some((row) => row.cells[column]?.numeric === true);
-      return `<th scope="col"${numeric ? ' class="num"' : ""}>${escapeHtml(header)}</th>`;
-    })
-    .join("");
-  const body = rows
-    .map((row) => {
-      const cells = row.cells
-        .map((cell, column) => {
-          const numeric = cell.numeric === true ? ' class="num"' : "";
-          const events =
-            cell.events === undefined
-              ? ""
-              : // Rows are built beside their headers, one cell per column, so the header exists.
-                `${eventsAttr(cell.events)} data-label="${escapeHtml(`${String(headers[column])}, ${row.name}`)}"`;
-          return `<td${numeric}${events}>${escapeHtml(cell.text)}</td>`;
-        })
-        .join("");
-      return `<tr>${cells}</tr>`;
-    })
-    .join("\n");
-  return [
-    `<details class="nm-table"${open ? " open" : ""}><summary>${escapeHtml(`${HTML_LABELS.tableView}: ${caption}`)}</summary>`,
-    `<div class="table-scroll"><table><caption>${escapeHtml(caption)}</caption>`,
-    `<thead><tr>${head}</tr></thead>`,
-    `<tbody>\n${body}\n</tbody></table></div></details>`,
-  ].join("\n");
-}
-
-/** What one chart section holds. */
-interface SectionParts {
-  /** The section's `id`, which the order guard reads. */
-  readonly id: string;
-  /** Heading text, unescaped. */
-  readonly heading: string;
-  /** The span line, unescaped, starting with "Covers:" (principle 5). */
-  readonly span: string;
-  /** HTML placed under the span. */
-  readonly body: string;
-  /** A small tag above the heading, unescaped; used to say "Projected" in the label itself. */
-  readonly tag?: string;
-  /**
-   * Explanations for the heading's disclosure (D-091), one paragraph each, unescaped: how a number
-   * is computed, why, what a term means. A caveat that changes what a number means stays in the body.
-   */
-  readonly info?: readonly string[];
-}
-
-/**
- * Renders an explanation behind a small "i" button (D-091). It opens on hover, keyboard focus, or a
- * tap, works without the script through CSS, and prints in full. Its text is in the page either
- * way, so the banned-phrase guard reads it.
- * @param id - Unique among the page's disclosures; the text's element takes `${id}-info`.
- * @param about - What it explains, for the button's accessible name.
- * @param paragraphs - The explanation, one paragraph each, unescaped.
- * @returns The disclosure's HTML, inline.
- */
-function info(id: string, about: string, paragraphs: readonly string[]): string {
-  const text = paragraphs.map((p) => `<span>${escapeHtml(p)}</span>`).join("");
-  return `<span class="nm-info"><button type="button" class="nm-info-btn" aria-expanded="false" aria-controls="${id}-info" aria-label="${escapeHtml(`About: ${about}`)}">i</button><span class="nm-info-text" id="${id}-info" role="note">${text}</span></span>`;
-}
-
-/**
- * Wraps a chart in its section: heading, span, body, and a hidden panel the script fills with the
- * events behind a selected element.
- * @param parts - The section's parts.
- * @returns The section HTML.
- */
-function chartSection(parts: SectionParts): string {
-  const tag =
-    parts.tag === undefined ? "" : `<p class="eyebrow projected">${escapeHtml(parts.tag)}</p>\n`;
-  return [
-    `<section class="panel nm-chart" id="${parts.id}" aria-labelledby="${parts.id}-h">`,
-    `${tag}<div class="panel-title"><h3 id="${parts.id}-h">${escapeHtml(parts.heading)}${
-      parts.info === undefined ? "" : info(parts.id, parts.heading, parts.info)
-    }</h3>`,
-    `<p class="span">${escapeHtml(parts.span)}</p></div>`,
-    parts.body,
-    // Hidden until the script fills it: without JavaScript it would be an empty box.
-    '<div class="nm-events" aria-live="polite" hidden></div>',
-    "</section>",
-  ].join("\n");
-}
-
-/**
- * Wraps chart SVG so CSS can scale it.
- * @param svg - SVG text from a chart function.
- * @returns The wrapped chart.
- */
-function plot(svg: string): string {
-  return `<div class="plot">${svg}</div>`;
-}
-
-/**
- * Renders a paragraph of escaped text.
- * @param text - Text, unescaped.
- * @param className - CSS class.
- * @returns The paragraph.
- */
-function para(text: string, className = "caveat"): string {
-  return `<p class="${className}">${escapeHtml(text)}</p>`;
-}
-
-/**
- * Renders a paragraph stating a count, which resolves to the events behind it like any drawn
- * element (principle 4): the script lists them when the paragraph is selected.
- * @param text - The line, unescaped, with the count in it.
- * @param events - Raw line IDs behind the count.
- * @param label - Names the count at the head of its events list.
- * @param className - CSS class.
- * @returns The paragraph.
- */
-function countPara(text: string, events: EventRef, label: string, className = "caveat"): string {
-  return `<p class="${className}"${eventsAttr(events)} data-label="${escapeHtml(label)}">${escapeHtml(text)}</p>`;
-}
-
-/**
- * Renders a line of split counts in the text report's phrasing, each count its own element with
- * its own events, so every number on the line resolves to exactly the hits behind it (principle 4).
- * @param parts - Each split: its phrase before the count, the count, its events, and its name at
- *   the head of an events list.
- * @returns The paragraph, with the visible text `a: 1 | b: 2`.
- */
-function splitPara(
-  parts: readonly {
-    readonly phrase: string;
-    readonly count: number;
-    readonly events: EventRef;
-    readonly name: string;
-  }[],
-): string {
-  // Only the parts that happened: a zero says nothing, and a split with one part left is the total
-  // above it again. The text report keeps every part (2026-10-22 click-through, D-091).
-  const shown = parts.filter((part) => part.count > 0);
-  if (shown.length <= 1) {
-    return "";
-  }
-  const counts = shown.map(
-    (part) =>
-      `${escapeHtml(part.phrase)}: <span class="num"${eventsAttr(part.events)} data-label="${escapeHtml(part.name)}">${escapeHtml(formatNumber(part.count, "count"))}</span>`,
-  );
-  return `<p class="sub">${counts.join(" | ")}</p>`;
-}
-
-/**
- * Says how many limit hits no gauge column holds (D-023's membership rule in the contract), in the
- * same plain terms as the other caveats. Singular and plural differ past the count itself.
- * @param count - Hits in no column; above zero.
- * @returns The line, unescaped.
- */
-function noColumnText(count: number): string {
-  const one = count === 1;
-  // The three ways a hit misses every column, as the contract's membership rule defines them.
-  return one
-    ? "1 limit hit isn't in any column: its window is unknown, it has no time, or no counted window of its kind holds its time."
-    : `${plural(count, "limit hit", "limit hits")} aren't in any column: their windows are unknown, they have no time, or no counted window of their kind holds their time.`;
-}
-
-/**
- * Finds the span of a list of instants.
- * @param instants - ISO-8601 UTC text, in any order.
- * @returns The earliest and latest; nulls when the list is empty.
- */
-function spanOf(instants: readonly string[]): Span {
-  // ISO-8601 UTC text sorts chronologically, so a string sort finds both ends without parsing.
-  const sorted = [...instants].sort();
-  return { from: sorted[0] ?? null, to: sorted.at(-1) ?? null };
-}
-
-/**
- * Renders a legend of color keys.
- * @param entries - Key class and label pairs.
- * @returns The legend.
- */
-function legend(entries: readonly (readonly [string, string])[]): string {
-  const items = entries
-    .map(([key, label]) => `<span><i class="${key}"></i>${escapeHtml(label)}</span>`)
-    .join("");
-  return `<div class="legend">${items}</div>`;
-}
-
-/**
- * Renders the header: title, zone, last ingest, and the privacy note (README section Privacy).
+ * Renders the header: the title, how fresh the page is, and anything the reader has to act on.
  * @param data - Report data.
  * @param serving - How `nilometer view` serves the page; omitted for a saved page.
  * @returns The header HTML.
  */
 function renderHeader(data: HtmlReportData, serving?: PageServing): string {
   const zone = data.timeZone;
-  const ingest = data.lastIngestAt === null ? "none yet" : formatInstant(data.lastIngestAt, zone);
-  const meta = `Times are in ${zone}. Last ingest: ${ingest}. Report produced: ${formatInstant(data.generatedAtUtc, zone)}.`;
-  // The text report's wording, above the privacy note: readings stop until it's fixed (D-081).
+  const ingest =
+    data.lastIngestAt === null
+      ? "none yet"
+      : `${formatInstant(data.lastIngestAt, zone)} ${formatZone(data.lastIngestAt, zone)}`;
+  // The text report's wording, right under the title's line: readings stop until it's fixed (D-081).
   const hook =
     data.missingHookPath === null
       ? []
@@ -525,318 +102,83 @@ function renderHeader(data: HtmlReportData, serving?: PageServing): string {
         ];
   return [
     '<header class="nm-head">',
-    `<h1>${escapeHtml(LABELS.title)}</h1>`,
-    para(meta, "meta"),
+    `<div class="nm-name"><h1>${escapeHtml(HTML_LABELS.pageTitle)}</h1>${para(LABELS.title, "nm-under")}</div>`,
+    '<div class="nm-fresh">',
+    para(`Last ingest: ${ingest}`, "meta"),
     ...refresh,
+    "</div>",
     ...hook,
-    para(serving === undefined ? HTML_LABELS.privacy : HTML_LABELS.privacyServed, "privacy"),
     "</header>",
   ].join("\n");
 }
 
 /**
- * Renders the coverage section: how far back each source reaches.
+ * Renders the footer: a button that opens the privacy policy (README section Privacy) with the
+ * page's own particulars, which a reader needs once rather than on every visit (D-112, D-113). It is
+ * the browser's own popover, so it opens, closes with Escape and works without the script.
  * @param data - Report data.
- * @param options - Chart options.
- * @returns The section.
+ * @param serving - How `nilometer view` serves the page; omitted for a saved page.
+ * @returns The footer HTML.
  */
-function renderCoverageSection(data: HtmlReportData, options: ChartOptions): string {
+function renderFooter(data: HtmlReportData, serving?: PageServing): string {
   const zone = data.timeZone;
-  const logs = coverageOf(data, "session_logs");
-  const status = coverageOf(data, "status_line");
-  const rows: Row[] = [
-    {
-      name: "Session logs",
-      cells: [
-        textCell("Session logs"),
-        textCell(HTML_LABELS.sessionLogsHold),
-        textCell(formatCoverage(logs.from, logs.to, zone)),
-      ],
-    },
-    {
-      name: "Status line",
-      cells: [
-        textCell("Status line"),
-        textCell(HTML_LABELS.statusLineHolds),
-        textCell(formatCoverage(status.from, status.to, zone)),
-      ],
-    },
+  const points = [
+    data.combining ? HTML_LABELS.privacyCombining : HTML_LABELS.privacyLocal,
+    ...(serving === undefined ? HTML_LABELS.privacy : HTML_LABELS.privacyServed),
   ];
-  return chartSection({
-    id: "nm-coverage",
-    heading: HTML_LABELS.coverage,
-    span: `Covers: ${sourceSpan("session logs", logs, zone)}; ${sourceSpan("status line", status, zone)}`,
-    body: [
-      para(HTML_LABELS.coverageWhy),
-      plot(renderCoverage(data.coverage, options)),
-      tableView(
-        HTML_LABELS.coverage,
-        [HTML_LABELS.source, HTML_LABELS.holds, LABELS.columns.covers],
-        rows,
-      ),
-    ].join("\n"),
-  });
-}
-
-/**
- * Names a usage window instance for headings and table rows.
- * @param window - Window key.
- * @param resetAtUtc - Reset instant.
- * @param timeZone - Display zone.
- * @returns E.g. `5-hour window resetting 2026-09-03 13:00`.
- */
-function windowTitle(window: string, resetAtUtc: string, timeZone: string): string {
-  return `${windowName(window)} window resetting ${formatInstant(resetAtUtc, timeZone)}`;
-}
-
-/**
- * Renders one window's readings over time inside a closed `<details>`, which the script opens when
- * its gauge column is selected; without JavaScript it opens by hand (D-070).
- *
- * Its span line states the readings' span as the status line's, and the drawn hits' span apart
- * under their own name: a hit's time can come from a session log, so folding it into the status
- * line's span would claim that source covers a time it doesn't (principle 5). When the column
- * counts hits the series can't draw, a line says how many, with their events.
- * @param series - The window's readings and hits.
- * @param options - Chart options.
- * @returns The series container.
- */
-function renderSeries(series: WindowSeries, options: ChartOptions): string {
-  const zone = options.timeZone;
-  const readingSpan = spanOf(series.points.map((p) => p.atUtc));
-  const hitSpan = spanOf(series.hits.map((h) => h.atUtc));
-  const covers =
-    `Covers: ${sourceSpan("status line", readingSpan, zone)}` +
-    (series.hits.length > 0 ? `; ${sourceSpan("limit hits", hitSpan, zone)}` : "");
-  const title = windowTitle(series.window, series.resetAtUtc, zone);
-  const rows: { at: string; cells: Cell[] }[] = [
-    ...series.points.map((p) => ({
-      at: p.atUtc,
-      cells: [
-        textCell(formatInstant(p.atUtc, zone)),
-        textCell(HTML_LABELS.reading),
-        numberCell(formatNumber(p.used, "percent"), [p.event]),
-      ],
-    })),
-    ...series.hits.map((h) => ({
-      at: h.atUtc,
-      cells: [
-        textCell(formatInstant(h.atUtc, zone)),
-        // A hit has no usage value; its event hangs on the "Limit hit" cell instead.
-        { text: HTML_LABELS.hit, events: [h.event] },
-        { text: "", numeric: true },
-      ],
-    })),
-  ];
-  // Readings and hits interleaved in time order, as the chart draws them.
-  rows.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
-  const key = `${series.window}|${series.resetAtUtc}`;
+  const title = escapeHtml(HTML_LABELS.privacyTitle);
   return [
-    `<details class="nm-series" data-series="${escapeHtml(key)}">`,
-    `<summary>${escapeHtml(`${title}: readings over time`)}</summary>`,
-    // With the script on, a browser keeps this as text until the series opens (D-109): hundreds of
-    // closed charts were most of the page's elements. Without it, this is ordinary content.
-    "<noscript>",
-    para(covers, "span"),
-    plot(renderWindowSeries(series, options)),
-    tableView(
-      `${title}: readings over time`,
-      [HTML_LABELS.time, HTML_LABELS.event, HTML_LABELS.usage],
-      rows.map((row) => ({ name: `${title}, ${formatInstant(row.at, zone)}`, cells: row.cells })),
+    '<footer class="nm-foot">',
+    `<button type="button" class="nm-link" popovertarget="nm-privacy">${title}</button>`,
+    '<div id="nm-privacy" class="nm-privacy" popover role="dialog" aria-labelledby="nm-privacy-h">',
+    `<h2 id="nm-privacy-h">${title}</h2>`,
+    `<ul>${points.map((point) => `<li>${escapeHtml(point)}</li>`).join("")}</ul>`,
+    para(
+      `Times are in ${zone}. Report produced: ${formatInstant(data.generatedAtUtc, zone)}.`,
+      "nm-under",
     ),
-    "</noscript>",
-    "</details>",
-  ]
-    .filter((part) => part !== "")
-    .join("\n");
+    `<button type="button" class="nm-close" popovertarget="nm-privacy" popovertargetaction="hide">${escapeHtml(HTML_LABELS.close)}</button>`,
+    "</div>",
+    "</footer>",
+  ].join("\n");
 }
 
 /**
- * Finds a gauge column's series by the window's identity (D-024), not by position, so a
- * reordering in the data can't pair a column with another window's readings.
+ * Names the log folders that belong to a known repository, for the script's list of sources.
+ *
+ * Claude Code names a project's folder after its path with every other character as a hyphen, which
+ * can't be undone, so a folder is matched to the repositories the report already has. A folder that
+ * matches none keeps its own name without the home directory.
  * @param data - Report data.
- * @param window - Window key.
- * @param resetAtUtc - Reset instant.
- * @returns The series; undefined when the data has none for that window.
+ * @returns A name for each folder under `projects/`.
  */
-function seriesOf(
-  data: HtmlReportData,
-  window: string,
-  resetAtUtc: string,
-): WindowSeries | undefined {
-  return data.series.find((s) => s.window === window && s.resetAtUtc === resetAtUtc);
-}
-
-/**
- * Renders the lines under the gauge that count what no column shows: readings captured after
- * their window's reset (D-024) and limit hits in no column. Each appears only when its count is
- * above zero, as the text report prints the first, and each resolves to its events.
- * @param data - Report data.
- * @returns Paragraphs, possibly none.
- */
-function gaugeNotes(data: HtmlReportData): string[] {
-  const lines: string[] = [];
-  const after = data.afterReset;
-  if (after.count > 0) {
-    lines.push(
-      countPara(
-        `Readings captured after their window's reset, not counted: ${formatNumber(after.count, "count")}`,
-        after.events,
-        "Readings captured after their window's reset",
-      ),
-    );
+function folderNames(data: HtmlReportData): Record<string, string> {
+  /**
+   * Writes a path as Claude Code names its folder.
+   * @param path - The path.
+   * @returns The folder's name.
+   */
+  const encode = (path: string): string => path.replace(/[^A-Za-z0-9]/g, "-");
+  const known = [
+    ...data.repos.flatMap((repo) =>
+      repo.repository === null ? [] : [{ from: repo.repository, to: repo.repository }],
+    ),
+    // A renamed project's old folders are the same project (D-115).
+    ...data.movedFolders,
+  ].map(({ from, to }) => ({ folder: encode(from), name: displayPath(to, data.home) }));
+  const home = data.home === "" ? "" : `${encode(data.home)}-`;
+  const names: Record<string, string> = {};
+  for (const file of data.files) {
+    const folder = /^projects\/([^/]+)\//.exec(file)?.[1];
+    if (folder === undefined || names[folder] !== undefined) {
+      continue;
+    }
+    // Two hyphens are a hidden directory under the repository, such as Claude Code's worktrees.
+    const repo = known.find((k) => folder === k.folder || folder.startsWith(`${k.folder}--`));
+    names[folder] =
+      repo?.name ?? (home !== "" && folder.startsWith(home) ? folder.slice(home.length) : folder);
   }
-  // The stale points, as the text report counts readings_stale: counted readings below an earlier
-  // one in their window (D-089).
-  const stale = data.series.flatMap((s) => s.points.filter((p) => p.stale).map((p) => p.event));
-  if (stale.length > 0) {
-    lines.push(
-      countPara(
-        `${LABELS.staleReadings}: ${formatNumber(stale.length, "count")}`,
-        stale,
-        LABELS.staleReadings,
-      ),
-    );
-  }
-  const totals = data.interruptions;
-  if (totals.hitsInNoColumn > 0) {
-    lines.push(
-      countPara(
-        noColumnText(totals.hitsInNoColumn),
-        totals.hitsInNoColumnEvents,
-        "Limit hits in no column",
-      ),
-    );
-  }
-  return lines;
-}
-
-/**
- * Renders the weekly windows' first readings at or above 75% and 90% (D-087, step G3.2), in the
- * text report's words, with each value and time left resolving to the reading behind it.
- * @param data - Report data.
- * @returns The section.
- */
-function renderCrossingsSection(data: HtmlReportData): string {
-  const zone = data.timeZone;
-  const span = `Covers: ${sourceSpan("status line", coverageOf(data, "status_line"), zone)}`;
-  if (data.crossings.length === 0) {
-    return chartSection({
-      id: "nm-crossings",
-      heading: HTML_LABELS.crossingsHeading,
-      span,
-      body: para(LABELS.noCrossings),
-    });
-  }
-  const c = LABELS.columns;
-  const rows = data.crossings.map((x): Row => ({
-    name: `${windowTitle("seven_day", x.resetAtUtc, zone)}, ${String(x.threshold)}%`,
-    cells: [
-      textCell(formatInstant(x.resetAtUtc, zone)),
-      textCell(`${String(x.threshold)}%`),
-      textCell(formatInstant(x.firstAtUtc, zone)),
-      numberCell(formatNumber(x.usedPercentage, "percent"), x.events),
-      numberCell(formatNumber(x.secondsBeforeReset, "duration"), x.events),
-    ],
-  }));
-  return chartSection({
-    id: "nm-crossings",
-    heading: HTML_LABELS.crossingsHeading,
-    span,
-    info: [LABELS.crossingsWhat],
-    body: [
-      para(LABELS.crossingsCaveat),
-      tableView(
-        HTML_LABELS.crossingsHeading,
-        [
-          c.resets,
-          HTML_LABELS.level,
-          HTML_LABELS.firstReading,
-          HTML_LABELS.usageAtReading,
-          HTML_LABELS.timeLeft,
-        ],
-        rows,
-        true,
-      ),
-    ].join("\n"),
-  });
-}
-
-/**
- * Renders the gauge section: one column per window, each window's series, and the gauge's table.
- * @param data - Report data.
- * @param options - Chart options.
- * @returns The section.
- */
-function renderGaugeSection(data: HtmlReportData, options: ChartOptions): string {
-  const zone = data.timeZone;
-  const status = coverageOf(data, "status_line");
-  const span = `Covers: ${sourceSpan("status line", status, zone)}. Readings start when the collector is installed.`;
-  const notes = gaugeNotes(data);
-  if (data.gauge.length === 0) {
-    return chartSection({
-      id: "nm-gauge",
-      heading: LABELS.windows,
-      span,
-      body: [para(LABELS.noReadings), ...notes].join("\n"),
-    });
-  }
-  const c = LABELS.columns;
-  const rows = data.gauge.map((w: GaugeWindow): Row => ({
-    name: windowTitle(w.window, w.resetAtUtc, zone),
-    cells: [
-      textCell(windowName(w.window)),
-      textCell(formatInstant(w.resetAtUtc, zone)),
-      numberCell(formatNumber(w.peak, "percent"), w.peakEvents),
-      textCell(formatInstant(w.peakAtUtc, zone)),
-      numberCell(formatNumber(w.last, "percent"), w.lastEvents),
-      textCell(formatInstant(w.lastAtUtc, zone)),
-      // The counted readings are the window's series points, one event each.
-      numberCell(
-        formatNumber(w.readings, "count"),
-        (seriesOf(data, w.window, w.resetAtUtc)?.points ?? []).map((p) => p.event),
-      ),
-      numberCell(formatNumber(w.limitHits, "count"), w.hitEvents),
-      textCell(w.open ? "open" : "reset"),
-    ],
-  }));
-  return chartSection({
-    id: "nm-gauge",
-    heading: LABELS.windows,
-    span,
-    // D-091: how to read the chart, behind the heading's "i". "A lower bound" stays in the legend.
-    info: [
-      `${LABELS.windowsCaveat} ${HTML_LABELS.over100}`,
-      LABELS.openNote,
-      HTML_LABELS.seriesHint,
-    ],
-    body: [
-      legend([
-        ["k-fill", HTML_LABELS.legendPeak],
-        ["k-tick", HTML_LABELS.legendLast],
-        ["k-hit", HTML_LABELS.legendHit],
-      ]),
-      plot(renderGauge(data.gauge, options)),
-      // The counts behind the chart stay visible: each lists its readings or hits (principle 4).
-      ...notes,
-      `<div class="nm-series-list">\n${data.series.map((s) => renderSeries(s, options)).join("\n")}\n</div>`,
-      tableView(
-        LABELS.windows,
-        [
-          c.window,
-          c.resets,
-          c.peak,
-          HTML_LABELS.peakAt,
-          c.lastUsage,
-          c.readingAt,
-          c.readings,
-          HTML_LABELS.limitHits,
-          c.status,
-        ],
-        rows,
-      ),
-    ].join("\n"),
-  });
+  return names;
 }
 
 /**
@@ -932,31 +274,6 @@ function interruptionCounts(data: HtmlReportData): string {
 }
 
 /**
- * Counts the sessions Claude Code resumed by itself across every lockout (D-077).
- * @param data - Report data.
- * @returns The sum of each lockout's count from obs_lockout_intervals.
- */
-function resumedCount(data: HtmlReportData): number {
-  return data.lockouts.reduce((sum, bar) => sum + bar.autoContinuations, 0);
-}
-
-/**
- * Names a plan period as the text report's per-plan table does (D-075).
- * @param period - The period.
- * @returns Its name and its months, e.g. `["Max 5x", "2026-08 onward"]`.
- */
-function periodText(period: PlanPeriodRef): [string, string] {
-  const row = {
-    period_kind: period.kind,
-    plan_name: period.planName,
-    from_month: period.fromMonth,
-    to_month: period.toMonth,
-    until_month: period.untilMonth,
-  };
-  return [planPeriodName(row), planPeriodMonths(row)];
-}
-
-/**
  * Renders the interruptions per plan period (D-075): the note the text report prints, and the
  * table open, since it's the split this tab exists to show. Nothing until a plan has been entered.
  * @param data - Report data.
@@ -1000,14 +317,13 @@ function byPlanBlock(data: HtmlReportData): string[] {
 }
 
 /**
- * Renders the elapsed lockout time section, with the interruption counts and caveats next to the
+ * Renders everything recorded about lockouts, whatever the date range (D-119), with the interruption counts and caveats next to the
  * number. The total is the view's own (`obs_lockout_time` through the data), not a sum of the
- * drawn bars, so the page and the text report print the same figure.
+ * listed ones, so the page and the text report print the same figure.
  * @param data - Report data.
- * @param options - Chart options.
  * @returns The section.
  */
-function renderLockoutSection(data: HtmlReportData, options: ChartOptions): string {
+function renderLockoutSection(data: HtmlReportData): string {
   const zone = data.timeZone;
   // The counts' own span, as the text report states it beside them.
   const span = `Covers: ${sourceSpan("session logs", data.interruptions.span, zone)}; ${sourceSpan("status line", coverageOf(data, "status_line"), zone)}`;
@@ -1027,7 +343,7 @@ function renderLockoutSection(data: HtmlReportData, options: ChartOptions): stri
   if (bars.length === 0) {
     return chartSection({
       id: "nm-lockouts",
-      heading: HTML_LABELS.lockoutElapsed,
+      heading: HTML_LABELS.lockoutsAll,
       span,
       info: explained,
       body: [summary, para(HTML_LABELS.noLockouts), caveats].join("\n"),
@@ -1040,6 +356,9 @@ function renderLockoutSection(data: HtmlReportData, options: ChartOptions): stri
     cells: [
       textCell(formatInstant(bar.lockedFromUtc, zone)),
       textCell(formatInstant(bar.lockedUntilUtc, zone)),
+      bar.limit === "unknown"
+        ? textCell("not named")
+        : { text: windowName(bar.limit), events: bar.events },
       numberCell(formatNumber(bar.seconds, "duration"), bar.events),
       numberCell(formatNumber(bar.hits, "count"), bar.events),
       nextRequestCell(bar),
@@ -1047,23 +366,20 @@ function renderLockoutSection(data: HtmlReportData, options: ChartOptions): stri
       numberCell(formatNumber(bar.autoContinuations, "count"), bar.autoContinuationEvents),
     ],
   }));
-  const resumed = bars.some((bar) => bar.autoContinuations > 0);
   return chartSection({
     id: "nm-lockouts",
-    heading: HTML_LABELS.lockoutElapsed,
+    heading: HTML_LABELS.lockoutsAll,
     span,
     info: explained,
     body: [
       summary,
       caveats,
-      // The ring is the one shape on this chart that isn't a lockout, so it gets a key.
-      ...(resumed ? [legend([["k-resumed", HTML_LABELS.legendResumed]])] : []),
-      plot(renderLockouts(bars, options)),
       tableView(
         LABELS.lockout,
         [
           HTML_LABELS.lockoutFrom,
           HTML_LABELS.lockoutUntil,
+          HTML_LABELS.limitColumn,
           HTML_LABELS.lockoutElapsed,
           HTML_LABELS.hits,
           resetHeader,
@@ -1078,10 +394,9 @@ function renderLockoutSection(data: HtmlReportData, options: ChartOptions): stri
 /**
  * Renders output tokens by model.
  * @param data - Report data.
- * @param options - Chart options.
  * @returns The section.
  */
-function renderModelSection(data: HtmlReportData, options: ChartOptions): string {
+function renderModelSection(data: HtmlReportData): string {
   const span = `Covers: ${sourceSpan("session logs", coverageOf(data, "session_logs"), data.timeZone)}`;
   if (data.models.length === 0) {
     return chartSection({
@@ -1104,37 +419,17 @@ function renderModelSection(data: HtmlReportData, options: ChartOptions): string
     id: "nm-models",
     heading: HTML_LABELS.models,
     span,
-    body: [
-      plot(renderModelBars(data.models, options)),
-      tableView(HTML_LABELS.models, [c.model, c.requests, c.output], rows),
-    ].join("\n"),
+    body: [tableView(HTML_LABELS.models, [c.model, c.requests, c.output], rows)].join("\n"),
   });
-}
-
-/**
- * Shows a repository as the text report does: `~/...` under the home directory, and a name for a
- * request with no working directory.
- * @param bar - The repository.
- * @param home - Home directory, or "".
- * @returns The display text, unescaped.
- */
-function repoName(bar: RepoBar, home: string): string {
-  if (bar.kind === "other_machine") {
-    return LABELS.otherMachines;
-  }
-  return bar.repository === null
-    ? "unknown (no working directory)"
-    : displayPath(bar.repository, home);
 }
 
 /**
  * Renders output tokens by repository (step G2.1, D-084), new to the page: until now only the
  * text report showed it.
  * @param data - Report data.
- * @param options - Chart options.
  * @returns The section.
  */
-function renderRepoSection(data: HtmlReportData, options: ChartOptions): string {
+function renderRepoSection(data: HtmlReportData): string {
   const span = `Covers: ${sourceSpan("session logs", coverageOf(data, "session_logs"), data.timeZone)}`;
   if (data.repos.length === 0) {
     return chartSection({
@@ -1156,13 +451,6 @@ function renderRepoSection(data: HtmlReportData, options: ChartOptions): string 
       numberCell(formatNumber(r.outputTokens, "tokens"), r.events),
     ],
   }));
-  const keys: [string, string][] = [["k-fill", HTML_LABELS.legendRepo]];
-  if (data.repos.some((r) => r.kind === "missing")) {
-    keys.push(["k-faded", HTML_LABELS.legendGone]);
-  }
-  if (data.repos.length > REPO_BARS) {
-    keys.push(["k-other", HTML_LABELS.legendOther]);
-  }
   return chartSection({
     id: "nm-repos",
     heading: HTML_LABELS.repos,
@@ -1170,15 +458,13 @@ function renderRepoSection(data: HtmlReportData, options: ChartOptions): string 
     info: [HTML_LABELS.repoCaveat],
     span,
     body: [
-      legend(keys),
-      // D-092: each alias the user entered, beside the bars it moves, in the text report's words.
+      // D-092, D-115: each link, beside the bars it moves, in the text report's words.
       ...data.repositoryAliases.map((a) =>
         para(
-          `${LABELS.alias}: ${displayPath(a.from, data.home)} counts under ${displayPath(a.to, data.home)}`,
+          `${a.by === "entered" ? LABELS.alias : LABELS.renamed}: ${displayPath(a.from, data.home)} counts under ${displayPath(a.to, data.home)}`,
           "sub",
         ),
       ),
-      plot(renderRepoBars({ bars: data.repos, home: data.home }, options)),
       tableView(HTML_LABELS.repos, [c.repository, c.kind, c.requests, c.output], rows),
     ].join("\n"),
   });
@@ -1189,31 +475,28 @@ function renderRepoSection(data: HtmlReportData, options: ChartOptions): string 
  * seam: the premise next to the numbers, and each window's sentence exactly as the text report
  * prints it.
  * @param data - Report data.
- * @param options - Chart options.
  * @returns The section.
  */
-function renderBurnSection(data: HtmlReportData, options: ChartOptions): string {
+function renderBurnSection(data: HtmlReportData): string {
   const zone = data.timeZone;
   // proj_burn_rate carries the status line's span on every row, as the text report prints it.
   const first = data.burn[0];
   const span = `Covers: ${sourceSpan("status line", first?.span ?? coverageOf(data, "status_line"), zone)}`;
-  const heading = { id: "nm-burn", heading: LABELS.burnRate, tag: HTML_LABELS.projectedTag };
-  const premise = para(LABELS.burnRatePremise);
+  const heading = {
+    id: "nm-burn",
+    heading: LABELS.burnRate,
+    tag: HTML_LABELS.projectedTag,
+    // In sight on each window's card above; here behind the "i" (D-091).
+    info: [LABELS.burnRatePremise],
+  };
   if (data.burn.length === 0) {
     return chartSection({
       ...heading,
       span,
-      body: [premise, para(HTML_LABELS.noOpenWindow)].join("\n"),
+      body: para(HTML_LABELS.noOpenWindow),
     });
   }
   const c = LABELS.columns;
-  const windows = data.burn.map((burn: BurnWindow) => {
-    const name = windowTitle(burn.window, burn.resetAtUtc, zone);
-    return [
-      countPara(burnSentence(burn, zone), burn.events, `${LABELS.burnRate}, ${name}`),
-      plot(renderBurnRate({ burn, series: seriesOf(data, burn.window, burn.resetAtUtc) }, options)),
-    ].join("\n");
-  });
   const rows = data.burn.map((burn): Row => ({
     name: windowTitle(burn.window, burn.resetAtUtc, zone),
     cells: [
@@ -1233,12 +516,6 @@ function renderBurnSection(data: HtmlReportData, options: ChartOptions): string 
     ...heading,
     span,
     body: [
-      legend([
-        ["k-fill", HTML_LABELS.burnObserved],
-        ["k-proj", HTML_LABELS.burnProjected],
-      ]),
-      premise,
-      ...windows,
       tableView(
         LABELS.burnRate,
         [
@@ -1253,187 +530,6 @@ function renderBurnSection(data: HtmlReportData, options: ChartOptions): string 
       ),
     ].join("\n"),
   });
-}
-
-/** One overview card: a tab's key numbers, its span, and a small, non-interactive copy of its chart. */
-interface CardParts {
-  /** The tab the card opens. */
-  readonly tab: string;
-  /** Heading, unescaped. */
-  readonly heading: string;
-  /** Lines of HTML, each already escaped, each number carrying its events. */
-  readonly lines: readonly string[];
-  /** Chart SVG for the thumbnail; "" for none. */
-  readonly thumbnail: string;
-  /** The span line, unescaped, starting with "Covers:" (principle 5). */
-  readonly span: string;
-}
-
-/**
- * Renders one overview card. It is a chart section of its own, so a number on it lists its events
- * in the card itself (principle 4). The thumbnail is `inert`: a picture of the tab's chart, with
- * its events still on every bar, but no extra keyboard stops and no clicks.
- * @param card - The card's parts.
- * @returns The card HTML.
- */
-function overviewCard(card: CardParts): string {
-  const id = `nm-card-${card.tab}`;
-  return [
-    `<section class="panel nm-card nm-chart" id="${id}" aria-labelledby="${id}-h">`,
-    `<div class="panel-title"><h3 id="${id}-h">${escapeHtml(card.heading)}</h3>`,
-    `<button type="button" class="nm-goto" data-goto="${card.tab}">${escapeHtml(HTML_LABELS.openTab)}</button></div>`,
-    `<div class="nm-card-body">${card.lines.join("\n")}</div>`,
-    card.thumbnail === ""
-      ? ""
-      : `<div class="nm-thumb" inert aria-hidden="true">${plot(card.thumbnail)}</div>`,
-    para(card.span, "span"),
-    '<div class="nm-events" aria-live="polite" hidden></div>',
-    "</section>",
-  ]
-    .filter((part) => part !== "")
-    .join("\n");
-}
-
-/**
- * Renders the overview tab's cards (step G2.1, D-084): one per observed tab, never a projection
- * (principle 2), each with the numbers a reader looks for first.
- * @param data - Report data.
- * @param options - Chart options.
- * @returns The cards, in a grid.
- */
-function renderOverviewCards(data: HtmlReportData, options: ChartOptions): string {
-  const zone = data.timeZone;
-  // A thumbnail is a picture of its tab's chart: drawn compact, and its text hidden by CSS, since at
-  // half size it can't be read and the card's own lines give the numbers.
-  const thumb: ChartOptions = { ...options, compact: true };
-  const status = `Covers: ${sourceSpan("status line", coverageOf(data, "status_line"), zone)}`;
-  const logs = `Covers: ${sourceSpan("session logs", coverageOf(data, "session_logs"), zone)}`;
-  const weekly = data.gauge.filter((w) => w.window === "seven_day");
-  // The open weekly window is the current one; with several (resets jittered), the latest reset.
-  const current = weekly.filter((w) => w.open).at(-1);
-  const highest = weekly.reduce<GaugeWindow | undefined>(
-    (best, w) => (w.peak !== null && (best?.peak ?? -1) < w.peak ? w : best),
-    undefined,
-  );
-  const windowLines =
-    data.gauge.length === 0
-      ? [para(LABELS.noReadings)]
-      : [
-          ...(current === undefined
-            ? []
-            : [
-                countPara(
-                  `${HTML_LABELS.weeklyNow}: ${formatNumber(current.last, "percent")} at ${formatInstant(current.lastAtUtc, zone)}; resets ${formatInstant(current.resetAtUtc, zone)}`,
-                  current.lastEvents,
-                  HTML_LABELS.weeklyNow,
-                  "count",
-                ),
-              ]),
-          ...(highest === undefined
-            ? []
-            : [
-                countPara(
-                  `${HTML_LABELS.weeklyPeak}: ${formatNumber(highest.peak, "percent")}, in the ${windowTitle(highest.window, highest.resetAtUtc, zone)}`,
-                  highest.peakEvents,
-                  HTML_LABELS.weeklyPeak,
-                  "count",
-                ),
-              ]),
-        ];
-  const t = data.interruptions;
-  const inIntervals = mergeEvents(...data.lockouts.map((bar) => bar.events));
-  const model = data.models[0];
-  const repo = data.repos[0];
-  const cards: CardParts[] = [
-    {
-      tab: "windows",
-      heading: HTML_LABELS.tabWindows,
-      lines: windowLines,
-      thumbnail: data.gauge.length === 0 ? "" : renderGauge(data.gauge, thumb),
-      span: status,
-    },
-    {
-      tab: "interruptions",
-      heading: HTML_LABELS.tabInterruptions,
-      lines: [
-        // Lockouts lead: one is one limit reached, however many requests it refused (D-090).
-        countPara(
-          `${HTML_LABELS.lockoutElapsed}: ${formatNumber(t.lockoutSeconds, "duration")} across ${plural(t.lockoutIntervals, "lockout", "lockouts")}`,
-          inIntervals,
-          HTML_LABELS.lockoutElapsed,
-          "count",
-        ),
-        // One line per plan period once a plan is entered (D-075), each with its own lockouts.
-        ...t.byPlan.map((p) => {
-          const [name, months] = periodText(p.period);
-          return countPara(
-            `${name}, ${months}: ${plural(p.lockouts, "lockout", "lockouts")}`,
-            p.lockoutEvents,
-            `${LABELS.columns.lockouts}, ${name}`,
-            "sub",
-          );
-        }),
-        countPara(
-          `${LABELS.limitHits}: ${formatNumber(t.hits, "count")} in ${plural(t.lockoutIntervals, "lockout", "lockouts")}`,
-          t.events,
-          LABELS.limitHits,
-          "sub",
-        ),
-        // D-077: the sessions Claude Code resumed by itself, once any lockout has one.
-        ...(resumedCount(data) === 0
-          ? []
-          : [
-              countPara(
-                `${HTML_LABELS.resumedColumn} after a lockout: ${plural(resumedCount(data), "session", "sessions")}`,
-                mergeEvents(...data.lockouts.map((bar) => bar.autoContinuationEvents)),
-                HTML_LABELS.resumedColumn,
-                "sub",
-              ),
-            ]),
-      ],
-      thumbnail: data.lockouts.length === 0 ? "" : renderLockouts(data.lockouts, thumb),
-      span: `Covers: ${sourceSpan("session logs", t.span, zone)}`,
-    },
-    {
-      tab: "models",
-      heading: HTML_LABELS.tabModels,
-      lines:
-        model === undefined
-          ? [para(HTML_LABELS.noRequests)]
-          : [
-              countPara(
-                `${HTML_LABELS.mostModel}: ${model.model}, ${formatNumber(model.outputTokens, "tokens")} output tokens`,
-                model.events,
-                HTML_LABELS.mostModel,
-                "count",
-              ),
-            ],
-      thumbnail: data.models.length === 0 ? "" : renderModelBars(data.models, thumb),
-      span: logs,
-    },
-    {
-      tab: "repos",
-      heading: HTML_LABELS.tabRepos,
-      lines:
-        repo === undefined
-          ? [para(HTML_LABELS.noRequests)]
-          : [
-              countPara(
-                `${HTML_LABELS.mostRepo}: ${repoName(repo, data.home)}, ${formatNumber(repo.outputTokens, "tokens")} output tokens`,
-                repo.events,
-                HTML_LABELS.mostRepo,
-                "count",
-              ),
-            ],
-      // The first five are enough for a picture; the tab draws them all.
-      thumbnail:
-        data.repos.length === 0
-          ? ""
-          : renderRepoBars({ bars: data.repos.slice(0, 5), home: data.home }, thumb),
-      span: logs,
-    },
-  ];
-  return `<div class="nm-cards">\n${cards.map(overviewCard).join("\n")}\n</div>`;
 }
 
 /**
@@ -1582,10 +678,8 @@ const TABS = [
   { key: "overview", label: HTML_LABELS.tabOverview, group: "observed" },
   { key: "windows", label: HTML_LABELS.tabWindows, group: "observed" },
   { key: "interruptions", label: HTML_LABELS.tabInterruptions, group: "observed" },
-  { key: "models", label: HTML_LABELS.tabModels, group: "observed" },
-  { key: "repos", label: HTML_LABELS.tabRepos, group: "observed" },
-  // Only once this machine has joined a folder (D-101); renderTabBar leaves it out otherwise.
-  { key: "machines", label: HTML_LABELS.tabMachines, group: "observed" },
+  // Models, repositories and machines, which had a tab each until D-120.
+  { key: "usage", label: HTML_LABELS.tabUsage, group: "observed" },
   { key: "burn", label: HTML_LABELS.tabBurn, group: "projected" },
   { key: "price", label: HTML_LABELS.tabPrice, group: "projected" },
 ] as const;
@@ -1596,10 +690,9 @@ type TabKey = (typeof TABS)[number]["key"];
 /**
  * Renders the tab bar (D-084): two tab lists, observed and projected, apart and labeled. Shown only
  * when the script runs; without it the page reads top to bottom, seam included.
- * @param combining - Whether machines are combined; without, the machines tab isn't shown.
  * @returns The navigation HTML. The overview tab starts selected.
  */
-function renderTabBar(combining: boolean): string {
+function renderTabBar(): string {
   /**
    * Renders one group's tab list.
    * @param group - Which group.
@@ -1607,7 +700,7 @@ function renderTabBar(combining: boolean): string {
    * @returns The group HTML.
    */
   const group = (group: "observed" | "projected", label: string): string => {
-    const tabs = TABS.filter((tab) => tab.group === group && (combining || tab.key !== "machines"))
+    const tabs = TABS.filter((tab) => tab.group === group)
       .map((tab) => {
         const selected = tab.key === "overview";
         return `<button type="button" role="tab" class="nm-tab" id="nm-tabbtn-${tab.key}" aria-controls="nm-tab-${tab.key}" aria-selected="${String(selected)}" tabindex="${selected ? 0 : -1}" data-tab="${tab.key}">${escapeHtml(tab.label)}</button>`;
@@ -1687,29 +780,26 @@ function monthNotes(months: readonly MonthBar[], notes: PriceNotes): string[] {
 /**
  * Renders observed tokens at API list price by month, the projected section below the seam.
  * @param data - Report data.
- * @param options - Chart options.
  * @returns The section.
  */
-function renderMonthSection(data: HtmlReportData, options: ChartOptions): string {
+function renderMonthSection(data: HtmlReportData): string {
   const zone = data.timeZone;
   const months = data.months;
   // Months come in order, so the first starts the span and the last ends it.
   const span: Span = { from: months[0]?.span.from ?? null, to: months.at(-1)?.span.to ?? null };
-  // D-091: the month zone and the reasoning behind "not a bill" are behind the heading's "i".
+  // D-091: behind the heading's "i"; the scope and "not a bill" are in sight on the card above.
   const heading = {
     id: "nm-months",
     heading: LABELS.apiListPrice,
     tag: HTML_LABELS.projectedTag,
-    info: [`Months in ${zone}.`, HTML_LABELS.repricing],
+    info: [`Months in ${zone}.`, LABELS.apiListPriceScope, HTML_LABELS.repricing],
   };
   const spanText = `Covers: ${sourceSpan("session logs", span, zone)}`;
-  // The Claude Code-only scope and "not a bill" change what the amounts mean, so they stay beside them.
-  const scope = para(`${LABELS.apiListPriceScope} ${HTML_LABELS.notABill}`);
   if (months.length === 0) {
     return chartSection({
       ...heading,
       span: spanText,
-      body: [scope, para(HTML_LABELS.noRequests)].join("\n"),
+      body: para(HTML_LABELS.noRequests),
     });
   }
   const c = LABELS.columns;
@@ -1728,12 +818,6 @@ function renderMonthSection(data: HtmlReportData, options: ChartOptions): string
     ...heading,
     span: spanText,
     body: [
-      legend([
-        ["k-price", HTML_LABELS.legendPrice],
-        ["k-plan", HTML_LABELS.legendPlan],
-      ]),
-      scope,
-      plot(renderMonthBars(months, options)),
       tableView(
         LABELS.apiListPrice,
         [c.month, c.apiListPrice, c.planPrice, c.priced, c.unpriced, c.covers],
@@ -1745,37 +829,49 @@ function renderMonthSection(data: HtmlReportData, options: ChartOptions): string
 }
 
 /**
- * The page's styles. Theme tokens are shared with the chart SVG (G1.2), which fills and strokes
+ * The page's styles: lapis blue, papyrus, sand and gold (D-116). Theme tokens are shared with the chart SVG (G1.2), which fills and strokes
  * with `var(--...)`, so one redefinition under `prefers-color-scheme: dark` switches both. System
  * font stacks only: a web font would be a network request.
  */
 const PAGE_STYLE = `
 :root {
   color-scheme: light dark;
-  --page: #eef1f1; --surface: #fbfcfc; --sunken: #e3e8e8; --ink: #13212a; --ink-2: #44535c;
-  --muted: #6f7d85; --grid: #d9e0e1; --axis: #b6c1c3; --water: #1f7a8c; --water-deep: #155e6c;
-  --silt: #a8793a; --limit: #c2412d;
+  --page: #f3ecdd; --surface: #fffdf8; --sunken: #e9dfca; --ink: #1b2340; --ink-2: #4c5168;
+  --muted: #6b665f; --grid: #e6ddca; --axis: #c6b795; --water: #2a5fa5; --water-deep: #1d4580;
+  --silt: #8a5c10; --limit: #a82040;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --page: #0c1417; --surface: #121c20; --sunken: #0f181b; --ink: #eef3f4; --ink-2: #b9c6ca;
-    --muted: #8a999e; --grid: #223035; --axis: #33454b; --water: #3aa7b8; --water-deep: #7cc9d5;
-    --silt: #d1a563; --limit: #e5604b;
+    --page: #0d1220; --surface: #151c2f; --sunken: #101728; --ink: #f3ecdc; --ink-2: #c5c2b8;
+    --muted: #9a968e; --grid: #27304a; --axis: #3c4766; --water: #6d9fe0; --water-deep: #a3c4f0;
+    --silt: #d8a94f; --limit: #e0567a;
   }
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--page); color: var(--ink); font-family: var(--sans); font-size: 15px; line-height: 1.55; }
-main { max-width: 1040px; margin: 0 auto; padding: 32px 20px 64px; display: grid; gap: 28px; }
+main { max-width: 1440px; margin: 0 auto; padding: 18px 20px 48px; display: grid; gap: 14px; }
 @media (max-width: 520px) { main { padding: 20px 16px 48px; } }
 h1 { font-size: clamp(24px, 4vw, 32px); line-height: 1.15; font-weight: 600; margin: 0; }
 h2, h3 { margin: 0; }
 h3 { font-size: 16px; font-weight: 600; }
 p { margin: 0; }
-.nm-head { display: grid; gap: 6px; }
+.nm-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 24px; }
+.nm-head .hook-warning { flex: 1 1 100%; }
+.nm-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; }
 .meta, .span, .note { font-family: var(--mono); font-size: 12px; color: var(--muted); }
-.privacy { font-size: 13px; color: var(--ink-2); }
+.nm-fresh { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; }
+.nm-foot { border-top: 1px solid var(--grid); padding-top: 16px; }
+.nm-link { font: inherit; font-size: 14px; color: var(--ink-2); background: none; border: 0; padding: 6px 0; cursor: pointer; }
+.nm-link:hover { text-decoration: underline; }
+.nm-privacy { width: min(520px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow: auto; margin: auto; border: 0; border-radius: 22px; padding: 28px; background: var(--surface); color: var(--ink); }
+.nm-privacy::backdrop { background: rgb(0 0 0 / 0.55); }
+.nm-privacy h2 { font-size: 24px; line-height: 1.2; }
+.nm-privacy ul { margin: 14px 0; padding-left: 20px; display: grid; gap: 8px; }
+.nm-close { font: inherit; font-weight: 600; margin-top: 18px; padding: 10px 22px; border: 0; border-radius: 22px; background: var(--ink); color: var(--page); cursor: pointer; }
+.nm-link:focus-visible, .nm-close:focus-visible, .nm-hide:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+@media print { .nm-link, .nm-close { display: none; } .nm-privacy { display: block; position: static; padding: 0; } }
 .nm-refresh { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .nm-refresh button { font: inherit; font-size: 14px; font-weight: 600; color: var(--ink); background: var(--surface); border: 1px solid var(--ink-2); border-radius: 6px; padding: 6px 14px; cursor: pointer; }
 .nm-refresh button:disabled { cursor: progress; opacity: .6; }
@@ -1815,11 +911,15 @@ p { margin: 0; }
 .legend span { display: inline-flex; align-items: center; gap: 6px; }
 .legend i { display: inline-block; }
 .k-fill { width: 12px; height: 12px; border-radius: 2px; background: var(--water); }
-.k-tick { width: 14px; height: 2px; background: var(--ink); }
 .k-hit { width: 12px; height: 12px; border-radius: 2px; background: var(--limit); }
-.k-price { width: 12px; height: 12px; border-radius: 2px; background: var(--silt); opacity: 0.55; }
-.k-plan { width: 14px; height: 0; border-top: 2px dashed var(--silt); }
+.k-price { width: 12px; height: 12px; border-radius: 2px; background: color-mix(in oklab, var(--silt) 62%, var(--surface)); }
+.k-plan { width: 14px; height: 0; border-top: 2px dashed var(--ink-2); }
 .plot svg { display: block; width: 100%; height: auto; overflow: visible; }
+/* A phone scrolls a chart: a shrunken one can't be read (D-119). */
+@media (max-width: 720px) {
+  .plot { overflow-x: auto; }
+  .plot svg { min-width: 1100px; }
+}
 svg text { font-family: var(--mono); font-size: 10.5px; fill: var(--muted); }
 .nm-js [data-events], .nm-js .nm-col { cursor: pointer; }
 [data-events]:focus-visible, .nm-col:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
@@ -1836,7 +936,13 @@ svg text { font-family: var(--mono); font-size: 10.5px; fill: var(--muted); }
 #nm-observed-h { color: var(--water); }
 .nm-events { background: var(--sunken); border-radius: 8px; padding: 10px 12px; font-size: 13px; display: grid; gap: 6px; }
 .nm-events[hidden] { display: none; }
-.nm-events ol { margin: 0; padding-left: 22px; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.nm-events-top { display: flex; align-items: start; justify-content: space-between; gap: 12px; }
+.nm-hide { font: inherit; font-weight: 600; color: var(--ink); background: var(--surface); border: 0; border-radius: 6px; padding: 3px 10px; cursor: pointer; }
+.nm-events summary { cursor: pointer; padding: 3px 0; overflow-wrap: anywhere; }
+.nm-groups { display: grid; gap: 2px; }
+.nm-groups > details > summary { font-weight: 600; }
+.nm-groups details > :not(summary) { margin-left: 16px; }
+.nm-events ul { margin: 2px 0 6px; padding: 0; list-style: none; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: auto; }
 details.nm-table > summary { cursor: pointer; font-size: 13px; color: var(--ink-2); }
 details.nm-table, .nm-series { min-width: 0; max-width: 100%; }
 .table-scroll { overflow-x: auto; max-width: 100%; margin-top: 8px; }
@@ -1848,33 +954,26 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 /* One line per cell: a narrow screen scrolls the table in its box rather than stacking its text. */
 td { white-space: nowrap; }
 code { font-family: var(--mono); }
-.k-faded { width: 12px; height: 12px; border-radius: 2px; background: var(--water); opacity: 0.5; }
-.k-other { width: 12px; height: 12px; border-radius: 2px; background: var(--axis); }
-.k-proj { width: 16px; height: 0; border-top: 2px dotted var(--ink-2); }
-.k-resumed { width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--ink); background: var(--surface); }
 .nm-tabpanel { display: grid; gap: 28px; min-width: 0; }
 .nm-tabbar { display: none; }
-.nm-tabs .nm-tabbar { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 36px; background: var(--page); padding-top: 10px; border-bottom: 1px solid var(--grid); }
+.nm-tabs .nm-tabbar { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 36px; background: var(--page); padding: 6px 0; border-bottom: 1px solid var(--grid); }
 .nm-tabgroup { display: grid; gap: 4px; }
 .nm-group-label { font-family: var(--mono); font-size: 11px; letter-spacing: 0.07em; text-transform: uppercase; font-weight: 600; color: var(--water); }
 .nm-tabgroup-projected { padding-left: 20px; border-left: 2px dashed var(--silt); }
 .nm-tabgroup-projected .nm-group-label { color: var(--silt); }
 .nm-tablist { display: flex; flex-wrap: wrap; gap: 2px; }
-.nm-tab { font: inherit; font-size: 14px; color: var(--ink-2); background: none; border: 0; border-bottom: 3px solid transparent; border-radius: 6px 6px 0 0; padding: 8px 12px 9px; cursor: pointer; }
-.nm-tab:hover { background: var(--sunken); color: var(--ink); }
-.nm-tab[aria-selected="true"] { color: var(--ink); font-weight: 600; border-bottom-color: var(--water); }
-.nm-tabgroup-projected .nm-tab[aria-selected="true"] { border-bottom: 3px dashed var(--silt); }
-.nm-tab:focus-visible, .nm-goto:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+/* Every menu is these pills, dark for the chosen one (D-118): the tabs, the views, the date ranges. */
+.nm-tab, .nm-pick button { font: inherit; font-size: 14px; font-weight: 600; line-height: 1.2; min-height: 34px; padding: 0 14px; color: var(--ink-2); background: none; border: 0; border-radius: 22px; cursor: pointer; }
+.nm-tab:hover, .nm-pick button:hover { color: var(--ink); }
+.nm-tab:hover { background: var(--sunken); }
+.nm-tab[aria-selected="true"], .nm-pick button[aria-pressed="true"] { background: var(--ink); color: var(--page); }
+/* A high-contrast theme drops backgrounds, so the chosen one takes the system's own colors. */
+@media (forced-colors: active) { .nm-tab[aria-selected="true"], .nm-pick button[aria-pressed="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; } }
+@media (max-width: 520px) { .nm-tab { min-height: 40px; } .nm-pick button { min-height: 44px; } }
+.nm-tab:focus-visible, .nm-pick button:focus-visible, .nm-goto:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 .nm-tabs .nm-tabpanel:not(.nm-active) { display: none; }
 .nm-tabs .nm-part:not(.nm-has-active) { display: none; }
-.nm-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
-@media (max-width: 720px) { .nm-cards { grid-template-columns: 1fr; } }
-.nm-card { align-content: start; }
-.nm-card-body { display: grid; gap: 2px; }
 .nm-goto { font: inherit; font-size: 13px; color: var(--water-deep); background: var(--sunken); border: 0; border-radius: 6px; padding: 4px 10px; cursor: pointer; }
-.nm-thumb { max-height: 160px; overflow: hidden; border-radius: 6px; background: var(--sunken); padding: 6px; }
-/* A thumbnail's text would print at about 5 px; the card's lines carry its numbers instead. */
-.nm-thumb text { display: none; }
 @media print {
   .nm-tabs .nm-tabbar, .nm-goto { display: none; }
   /* Every explanation in full on paper, where nothing can be hovered (D-091). */
@@ -1927,17 +1026,35 @@ var NM = (function () {
     lists.forEach(function (list) { list.forEach(function (id) { if (!seen[id]) { seen[id] = true; out.push(id); } }); });
     return out.sort(function (a, b) { return a - b; });
   }
-  /* One line per event, as explain prints it: time, two spaces, file:line. Capped at limit. */
-  function eventLines(ids, data, limit) {
-    var lines = [];
-    ids.slice(0, limit).forEach(function (id) {
-      var e = data.events[id];
-      if (!e) { lines.push("unknown  raw line " + id + ": not in this file"); return; }
-      var file = data.files[e.file];
-      var where = file === undefined ? "unknown location" : file + ":" + e.line;
-      lines.push(formatAt(e.atUtc, data.timeZone) + "  " + where);
+  /* Groups events by the project and session whose log holds them, most lines first (D-113). A
+     session's subagents write files of their own under its ID, so they count with it. Inside a
+     session, one line per event as explain prints it: time, two spaces, file:line, with the file
+     left out where it is the session's own. Each session lists at most limit lines. */
+  function groupEvents(ids, data, limit) {
+    var groups = [], byName = {};
+    function into(list, index, key, name) {
+      if (!index[key]) { index[key] = { name: name, count: 0, parts: [], index: {}, lines: [], more: 0 }; list.push(index[key]); }
+      index[key].count += 1;
+      return index[key];
+    }
+    ids.forEach(function (id) {
+      var e = data.events[id], file = e ? data.files[e.file] : undefined;
+      var path = /^projects\\/([^\\/]+)\\/([^\\/]+?)(?:\\.jsonl|\\/(.+))$/.exec(file || "");
+      var name = path ? (data.folders && data.folders[path[1]]) || path[1]
+        : file === undefined ? "Unknown location" : file === "statusline.spool.jsonl" ? "Status line readings, " + file : file;
+      var group = into(groups, byName, "g" + name, name);
+      var part = into(group.parts, group.index, "p" + (path ? path[2] : ""), path ? path[2] : "");
+      if (part.lines.length >= limit) { part.more += 1; return; }
+      part.lines.push(!e ? "unknown  raw line " + id + ": not in this file"
+        : formatAt(e.atUtc, data.timeZone) + "  " + (file === undefined ? "unknown location"
+          : (path && !path[3]) || file === "statusline.spool.jsonl" ? "line " + e.line : (path ? path[3] : file) + ":" + e.line));
     });
-    return { lines: lines, more: Math.max(0, ids.length - limit) };
+    function most(a, b) { return b.count - a.count; }
+    return groups.sort(most).map(function (g) {
+      return { name: g.name, count: g.count, parts: g.parts.sort(most).map(function (p) {
+        return { name: p.name, count: p.count, lines: p.lines, more: p.more };
+      }) };
+    });
   }
   /* Names a selected element at the head of its list: its data-label, else its SVG title, else
      its aria-label, which is how a gauge column names its window when opened by Enter. */
@@ -1949,7 +1066,7 @@ var NM = (function () {
     if (el.hasAttribute("aria-label")) { return el.getAttribute("aria-label"); }
     return "";
   }
-  /* Picks the tab a page address names ("#repos"), or the first tab when it names none (D-084). */
+  /* Picks the tab a page address names ("#usage"), or the first tab when it names none (D-084). */
   function tabFromHash(hash, keys) {
     var key = String(hash || "").replace(/^#/, "");
     return keys.indexOf(key) >= 0 ? key : keys[0];
@@ -1962,7 +1079,7 @@ var NM = (function () {
     if (key === "End") { return count - 1; }
     return -1;
   }
-  return { formatAt: formatAt, parseIds: parseIds, union: union, eventLines: eventLines, labelOf: labelOf,
+  return { formatAt: formatAt, parseIds: parseIds, union: union, groupEvents: groupEvents, labelOf: labelOf,
     tabFromHash: tabFromHash, nextTab: nextTab };
 })();
 if (typeof document !== "undefined") {
@@ -2009,7 +1126,6 @@ if (typeof document !== "undefined") {
     if (!source) { return; }
     var data = JSON.parse(source.textContent);
     document.documentElement.classList.add("nm-js");
-    var selected = null;
     /* Every element with events becomes reachable by keyboard; a gauge column is one stop. */
     function reachable(root) {
       Array.prototype.forEach.call(root.querySelectorAll("[data-events], .nm-col"), function (el) {
@@ -2032,6 +1148,12 @@ if (typeof document !== "undefined") {
     /* toggle doesn't bubble, so it is caught on the way down. */
     document.addEventListener("toggle", function (e) {
       if (e.target instanceof Element && e.target.matches("details.nm-series[open]")) { fill(e.target); }
+      /* Closing a disclosure closes the list opened from inside it, which sits outside (D-113). */
+      if (e.target instanceof Element && !e.target.open) {
+        var section = e.target.closest("section.nm-chart"), panel = section ? section.querySelector(".nm-events") : null;
+        if (panel && panel.nmFrom && (e.target.contains(panel.nmFrom)
+          || (e.target.matches(".nm-series") && e.target.getAttribute("data-series") === panel.nmFrom.getAttribute("data-series")))) { hide(panel); }
+      }
     }, true);
     function collect(el) {
       var lists = [];
@@ -2041,22 +1163,77 @@ if (typeof document !== "undefined") {
       });
       return NM.union(lists);
     }
-    function show(panel, ids, label) {
-      var listed = NM.eventLines(ids, data, LIMIT);
-      panel.textContent = "";
-      if (label) { var head = document.createElement("p"); head.className = "nm-events-label"; head.textContent = label; panel.appendChild(head); }
-      var count = document.createElement("p");
-      count.textContent = ids.length + (ids.length === 1 ? " event" : " events") + " behind it, each as time (" + data.timeZone + ") and file:line:";
-      panel.appendChild(count);
-      var list = document.createElement("ol");
-      listed.lines.forEach(function (line) { var li = document.createElement("li"); li.textContent = line; list.appendChild(li); });
-      panel.appendChild(list);
-      if (listed.more > 0) {
+    /* A closed disclosure: a name, how many lines are under it, and what it holds. */
+    function fold(name, count, open) {
+      var box = document.createElement("details"), head = document.createElement("summary");
+      head.textContent = name + " (" + count.toLocaleString("en-US") + (count === 1 ? " line)" : " lines)");
+      box.appendChild(head);
+      box.open = open;
+      return box;
+    }
+    function listLines(part) {
+      var box = document.createElement("div"), list = document.createElement("ul");
+      part.lines.forEach(function (line) { var li = document.createElement("li"); li.textContent = line; list.appendChild(li); });
+      box.appendChild(list);
+      if (part.more > 0) {
         var more = document.createElement("p");
-        more.textContent = listed.more + " more events not listed; nilometer explain lists every event.";
-        panel.appendChild(more);
+        more.textContent = part.more.toLocaleString("en-US") + " more not listed; nilometer explain lists every event.";
+        box.appendChild(more);
       }
+      return box;
+    }
+    function sourcesOf(ids) {
+      var box = document.createElement("div"), groups = NM.groupEvents(ids, data, LIMIT);
+      box.className = "nm-groups";
+      groups.forEach(function (group) {
+        /* A handful is quicker to read than to open. */
+        var few = ids.length <= 5, project = fold(group.name, group.count, few || groups.length === 1);
+        group.parts.forEach(function (part) {
+          if (part.name === "") { project.appendChild(listLines(part)); return; }
+          var session = fold("Session " + part.name, part.count, few);
+          session.appendChild(listLines(part));
+          project.appendChild(session);
+        });
+        box.appendChild(project);
+      });
+      return box;
+    }
+    function hide(panel) {
+      panel.hidden = true;
+      panel.textContent = "";
+      var from = panel.nmFrom;
+      panel.nmFrom = null;
+      if (from) { from.classList.remove("nm-sel"); }
+      /* A window's chart was opened with its answer, so it closes with it (D-114). */
+      if (from && from.matches(".nm-col")) { openSeries(null); }
+    }
+    function show(panel, ids, label, about) {
+      panel.textContent = "";
+      var top = document.createElement("div"), text = document.createElement("p"), close = document.createElement("button");
+      top.className = "nm-events-top";
+      text.className = about ? "nm-about" : "nm-events-label";
+      text.textContent = about || label;
+      close.type = "button";
+      close.className = "nm-hide";
+      close.textContent = "Hide";
+      close.addEventListener("click", function () {
+        var from = panel.nmFrom;
+        hide(panel);
+        /* The button is gone, so the keyboard goes back to what opened the list. */
+        if (from) { from.focus({ preventScroll: true }); }
+      });
+      top.appendChild(text);
+      top.appendChild(close);
+      panel.appendChild(top);
+      /* An answer in words comes first, with the log lines folded under it (D-112). */
+      if (about) {
+        var more = fold("Sources", ids.length, false);
+        more.appendChild(sourcesOf(ids));
+        panel.appendChild(more);
+      } else { panel.appendChild(sourcesOf(ids)); }
       panel.hidden = false;
+      /* A tall picture can leave the answer below the screen. */
+      if (about) { panel.scrollIntoView({ block: "nearest" }); }
     }
     function openSeries(key) {
       Array.prototype.forEach.call(document.querySelectorAll("details.nm-series"), function (d) {
@@ -2075,10 +1252,18 @@ if (typeof document !== "undefined") {
       var ids = chosen === el ? NM.parseIds(el.getAttribute("data-events")) : collect(col);
       var section = chosen.closest("section.nm-chart");
       var panel = section ? section.querySelector(".nm-events") : null;
-      if (panel) { show(panel, ids, NM.labelOf(chosen)); }
-      if (selected) { selected.classList.remove("nm-sel"); }
-      selected = chosen;
-      selected.classList.add("nm-sel");
+      /* The same thing again closes its list (D-113). */
+      if (panel && !panel.hidden && panel.nmFrom === chosen) { hide(panel); return; }
+      if (!panel) { return; }
+      /* Each section remembers what opened its list, so closing one never touches another's. */
+      if (panel.nmFrom) { panel.nmFrom.classList.remove("nm-sel"); }
+      show(panel, ids, NM.labelOf(chosen), chosen.getAttribute("data-about"));
+      panel.nmFrom = chosen;
+      chosen.classList.add("nm-sel");
+      if (col) {
+        var chart = section.querySelector(".nm-series[open]");
+        if (chart) { chart.scrollIntoView({ block: "nearest" }); }
+      }
     }
     /* D-091: a tap or click toggles an explanation; a click elsewhere or Escape closes them. */
     function closeInfo(except) {
@@ -2165,59 +1350,86 @@ function refreshScript(): string {
  */
 function renderPage(data: HtmlReportData, serving?: PageServing): string {
   const options: ChartOptions = { timeZone: data.timeZone, width: CHART_WIDTH };
-  const embedded = embedJson({ timeZone: data.timeZone, files: data.files, events: data.events });
+  const embedded = embedJson({
+    timeZone: data.timeZone,
+    files: data.files,
+    folders: folderNames(data),
+    events: data.events,
+  });
   return [
     "<!doctype html>",
     '<html lang="en">',
     "<head>",
     '<meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
-    `<title>${escapeHtml(`${LABELS.title} | Nilometer`)}</title>`,
-    `<style>${PAGE_STYLE}</style>`,
+    `<title>${escapeHtml(HTML_LABELS.pageTitle)}</title>`,
+    `<style>${PAGE_STYLE}${OVERVIEW_STYLE}${WINDOWS_STYLE}${LOCKOUT_STYLE}${DELTA_STYLE}${PROJECTED_STYLE}</style>`,
     "</head>",
     "<body>",
     "<main>",
     renderHeader(data, serving),
     // Navigation only: its labels name the tabs, so the projected group's label sits above the
     // seam, while every projected panel stays below it in the document (principle 2, D-084).
-    renderTabBar(data.combining),
+    renderTabBar(),
     '<section class="nm-part" id="nm-observed" aria-labelledby="nm-observed-h">',
     // The tab group's label already shows OBSERVED; the section keeps its heading for screen readers.
     `<h2 class="eyebrow sr-only" id="nm-observed-h">${escapeHtml(LABELS.observed)}</h2>`,
+    tabPanel("overview", renderOverview(data)),
+    tabPanel("windows", renderWindows(data, options)),
     tabPanel(
-      "overview",
-      [renderCoverageSection(data, options), renderOverviewCards(data, options)].join("\n"),
+      "interruptions",
+      [
+        '<div class="nm-win">',
+        renderLockoutTimeline(data),
+        renderLockoutSection(data),
+        "</div>",
+      ].join("\n"),
     ),
     tabPanel(
-      "windows",
-      [renderGaugeSection(data, options), renderCrossingsSection(data)].join("\n"),
+      "usage",
+      [
+        '<div class="nm-win">',
+        renderDelta(data),
+        renderModelSection(data),
+        renderRepoSection(data),
+        // Only once this machine has joined a folder (D-101).
+        ...(data.combining ? [renderMachineSection(data)] : []),
+        "</div>",
+      ].join("\n"),
     ),
-    tabPanel("interruptions", renderLockoutSection(data, options)),
-    tabPanel("models", renderModelSection(data, options)),
-    tabPanel("repos", renderRepoSection(data, options)),
-    ...(data.combining ? [tabPanel("machines", renderMachineSection(data))] : []),
     "</section>",
     // The seam: everything below it is derived from the observations above (principle 2).
     '<section class="nm-part" id="nm-projected" aria-labelledby="nm-seam">',
     `<h2 class="seam" id="nm-seam">${escapeHtml(LABELS.projected)}</h2>`,
-    tabPanel("burn", renderBurnSection(data, options)),
+    tabPanel("burn", projectedTab(renderBurnCards(data), renderBurnSection(data))),
     tabPanel(
       "price",
-      [
-        renderMonthSection(data, options),
-        ...(data.combining ? [renderMachinePriceSection(data)] : []),
-      ].join("\n"),
+      projectedTab(
+        renderPriceCard(data),
+        renderMonthSection(data),
+        data.combining ? renderMachinePriceSection(data) : "",
+      ),
     ),
     "</section>",
+    renderFooter(data, serving),
     "</main>",
     `<script type="application/json" id="nm-data">${embedded}</script>`,
-    `<script>${PAGE_SCRIPT}</script>`,
+    `<script>${PAGE_SCRIPT}${OVERVIEW_SCRIPT}${WINDOWS_SCRIPT}${DELTA_SCRIPT}</script>`,
     // Only when served: a saved page makes no network requests (D-097).
     ...(serving === undefined ? [] : [`<script>${refreshScript()}</script>`]),
     "</body>",
     "</html>",
     "",
   ].join("\n");
+}
+
+/**
+ * Lays out a projected tab: its sections under one another, as in the observed tabs.
+ * @param sections - The sections; "" for one the page doesn't have.
+ * @returns The tab's HTML.
+ */
+function projectedTab(...sections: readonly string[]): string {
+  return ['<div class="nm-win">', ...sections.filter((s) => s !== ""), "</div>"].join("\n");
 }
 
 /**

@@ -6,8 +6,11 @@ import { describe, expect, it } from "vitest";
 import {
   UNKNOWN,
   formatCoverage,
+  formatDay,
   formatDuration,
   formatInstant,
+  formatWeekday,
+  formatZone,
   formatNumber,
   printable,
 } from "../../../viewer/format.js";
@@ -101,5 +104,23 @@ describe("formatCoverage", () => {
   it("says there's no data when either end is missing", () => {
     expect(formatCoverage(null, null, "UTC")).toBe("no data yet");
     expect(formatCoverage("2026-09-03T14:00:00.000Z", undefined, "UTC")).toBe("no data yet");
+  });
+});
+
+describe("formatDay and formatWeekday", () => {
+  it("name the local day, not the UTC one", () => {
+    // 2026-12-14T03:00Z is Sunday 13 December, 21:00, in Chicago.
+    expect(formatDay("2026-12-14T03:00:00Z", "America/Chicago")).toBe("Dec 13");
+    expect(formatWeekday("2026-12-14T03:00:00Z", "America/Chicago")).toBe("Sun");
+    expect(formatDay("2026-12-14T03:00:00Z", "UTC")).toBe("Dec 14");
+    expect(formatWeekday("2026-12-14T03:00:00Z", "UTC")).toBe("Mon");
+  });
+});
+
+describe("formatZone", () => {
+  it("follows the clocks, and falls back to an offset for a zone with no abbreviation", () => {
+    expect(formatZone("2026-07-01T12:00:00Z", "America/Chicago")).toBe("CDT");
+    expect(formatZone("2026-12-30T12:00:00Z", "America/Chicago")).toBe("CST");
+    expect(formatZone("2026-12-30T12:00:00Z", "Asia/Tokyo")).toBe("GMT+9");
   });
 });

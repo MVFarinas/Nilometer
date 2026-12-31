@@ -728,6 +728,16 @@ describe("combining machines", () => {
       expect(data.machines.reduce((n, m) => n + m.events.length, 0)).toBe(
         observed.byMachine.reduce((n, m) => n + m.requests, 0),
       );
+      // Every date range's machines add up to its own totals, both machines among them (D-120).
+      for (const range of data.overview) {
+        expect(range.machines.map((m) => m.label).sort()).toEqual(["Desk", "Laptop"]);
+        expect(range.machines[0]?.isThisMachine).toBe(true);
+        expect(range.machines.reduce((n, m) => n + m.requests, 0)).toBe(range.usage.requests);
+        expect(range.machines.reduce((n, m) => n + m.events.length, 0)).toBe(range.usage.requests);
+        expect(range.machines.reduce((n, m) => n + m.outputTokens, 0)).toBe(
+          range.usage.outputTokens,
+        );
+      }
       // The other machine's requests have no repository here.
       expect(observed.byRepo.filter((r) => r.repo_kind === "other_machine")).toHaveLength(1);
       expect(text).toContain(LABELS.otherMachines);

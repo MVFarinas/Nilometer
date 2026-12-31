@@ -50,6 +50,7 @@ import type {
   WeeklyCrossing,
   WindowSeries,
 } from "./html-contract.js";
+import { loadFiveHours, loadOverview } from "./html-overview-data.js";
 import {
   type CrossingRow,
   type LimitHits,
@@ -180,6 +181,8 @@ interface LockoutSqlRow {
   readonly reset_after_coverage: number | null;
   /** JSON array of the merged hits' raw line IDs, canonical order. */
   readonly hit_ids: string;
+  /** Which limit the hits name. */
+  readonly limit_window: LockoutBar["limit"];
   /** The request behind `next_request_at_utc`; null when none followed. */
   readonly next_request_raw_line_id: number | null;
   /** Sessions Claude Code resumed by itself after the reset (D-077). */
@@ -266,6 +269,8 @@ interface BurnSqlRow {
   readonly projected_limit_at_utc: string | null;
   /** 1 when that comes before the reset. */
   readonly projected_limit_before_reset: number | null;
+  /** Where it stands at the reset; null when it reaches 100 first. */
+  readonly projected_at_reset: number | null;
   /** The status line's span, from `source_coverage`. */
   readonly covers_from: string | null;
   /** The status line's span. */
@@ -486,9 +491,14 @@ function periodRef(
 function loadLockouts(db: Db, withPeriods = false): LockoutBar[] {
   const rows = db
     .prepare(
-      `WITH members AS (
-         SELECT h.interval_number, json_group_array(h.raw_line_id ORDER BY ${CANONICAL}) AS hit_ids
+      `WITH kinds AS MATERIALIZED (SELECT raw_line_id, window FROM obs_limit_hits_events),
+       members AS (
+         SELECT h.interval_number, json_group_array(h.raw_line_id ORDER BY ${CANONICAL}) AS hit_ids,
+           -- A 5-hour hit inside a weekly lockout changes nothing: the weekly limit held longer.
+           CASE WHEN MAX(k.window = 'seven_day') = 1 THEN 'seven_day'
+             WHEN MAX(k.window = 'five_hour') = 1 THEN 'five_hour' ELSE 'unknown' END AS limit_window
          FROM obs_lockout_interval_hits h
+         JOIN kinds k ON k.raw_line_id = h.raw_line_id
          JOIN raw_lines l ON l.id = h.raw_line_id
          GROUP BY h.interval_number
        )
@@ -501,7 +511,7 @@ function loadLockouts(db: Db, withPeriods = false): LockoutBar[] {
                    JOIN raw_lines l ON l.id = a.raw_line_id
                    WHERE a.interval_number = i.interval_number), '[]') AS auto_continuation_ids,
          i.reset_to_next_request_seconds, i.reset_after_coverage,
-         COALESCE(m.hit_ids, '[]') AS hit_ids,
+         COALESCE(m.hit_ids, '[]') AS hit_ids, m.limit_window,
          -- The request behind the view's next_request_at_utc: matching that value, rather than
          -- restating its rule, keeps the event tied to the number shown. Requests sharing that
          -- instant are equally behind it, so the first in canonical order stands for them.
@@ -545,6 +555,7 @@ function loadLockouts(db: Db, withPeriods = false): LockoutBar[] {
     // them, so it reads false and the null reset-to-next-request stands on its own.
     resetAfterCoverage: row.reset_after_coverage === 1,
     events: parseIds(row.hit_ids),
+    limit: row.limit_window,
     nextRequestEvents: single(row.next_request_raw_line_id),
     autoContinuations: row.auto_continuations,
     firstAutoContinuationSeconds: row.first_auto_continuation_seconds,
@@ -902,6 +913,11 @@ function loadBurn(db: Db, at: number): BurnWindow[] {
       `SELECT b.window, b.reset_at_utc, b.window_start_utc, b.last_used_percentage,
          b.last_reading_at_utc, b.limit_reached, b.projected_percentage_points_per_hour,
          b.projected_limit_at_utc, b.projected_limit_before_reset, b.covers_from, b.covers_to,
+         -- The same line carried to the reset, where it doesn't meet 100% first.
+         CASE WHEN b.limit_reached = 0 AND COALESCE(b.projected_limit_before_reset, 0) = 0
+           THEN b.projected_percentage_points_per_hour
+             * (unixepoch(b.reset_at_utc, 'subsec') - unixepoch(b.window_start_utc, 'subsec')) / 3600.0
+         END AS projected_at_reset,
          h.last_reading_raw_line_id
        FROM proj_burn_rate b
        JOIN obs_window_headroom h ON h.window = b.window AND h.reset_at_utc = b.reset_at_utc
@@ -921,6 +937,7 @@ function loadBurn(db: Db, at: number): BurnWindow[] {
     ratePerHour: row.projected_percentage_points_per_hour,
     projectedLimitAtUtc: row.projected_limit_at_utc,
     limitBeforeReset: row.projected_limit_before_reset === 1,
+    projectedAtReset: row.projected_at_reset,
     span: { from: row.covers_from, to: row.covers_to },
     events: single(row.last_reading_raw_line_id),
   }));
@@ -1097,7 +1114,20 @@ export const loadHtmlData: LoadHtmlData = (
   const months = loadMonths(db);
   const priceNotes = loadPriceNotes(db);
   const machines = loadMachines(db);
+  const fiveHours = loadFiveHours(db, at, gauge);
+  const overview = loadOverview(db, at, {
+    gauge,
+    lockouts,
+    interruptions,
+    models,
+    repos,
+    combining: machines.combining,
+    machines: machines.machines,
+  });
   const referenced = [
+    // The rest of the overview's events are the windows', lockouts' and requests' below.
+    ...overview.flatMap((range) => range.usualNow?.events ?? []),
+    ...overview.flatMap((range) => range.weeks.flatMap((week) => week.limitEvents)),
     ...machines.machines.flatMap((bar) => bar.events),
     ...gauge.flatMap((g) => [...g.peakEvents, ...g.lastEvents, ...g.hitEvents]),
     ...series.flatMap((s) => [...s.points.map((p) => p.event), ...s.hits.map((h) => h.event)]),
@@ -1123,10 +1153,12 @@ export const loadHtmlData: LoadHtmlData = (
   ];
   const { files, events } = loadEvents(db, [...new Set(referenced)]);
   return {
+    overview,
     timeZone: meta.timeZone,
     lastIngestAt: lastIngestAt(db),
     generatedAtUtc: meta.generatedAt.toISOString(),
     coverage: loadCoverage(db),
+    fiveHours,
     gauge,
     series,
     lockouts,
@@ -1136,11 +1168,18 @@ export const loadHtmlData: LoadHtmlData = (
     models,
     repos,
     home: meta.home ?? "",
-    // The user's own links, as the text report lists them (D-092).
+    // The links in effect, as the text report lists them (D-092, D-115).
     repositoryAliases: (loaded?.observed.repositoryAliases ?? listAliases(db)).map((a) => ({
       from: a.from,
       to: a.to,
+      by: a.by,
     })),
+    movedFolders: db
+      .prepare(
+        `SELECT DISTINCT aliased_from AS "from", repository AS "to" FROM request_repositories
+         WHERE aliased_from IS NOT NULL ORDER BY aliased_from`,
+      )
+      .all() as { from: string; to: string }[],
     missingHookPath: meta.missingHookPath ?? null,
     combining: machines.combining,
     machines: machines.machines,

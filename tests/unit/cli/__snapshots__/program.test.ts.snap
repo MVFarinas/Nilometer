@@ -51,8 +51,8 @@ Commands:
 exports[`runCli > prints stable help for alias set 1`] = `
 "Usage: nilometer alias set [options] <old-path> <new-path>
 
-Count every request under <old-path> as <new-path>. Re-entering an old path
-replaces its target.
+Count every request under <old-path> and its subfolders as <new-path>.
+Re-entering an old path replaces its target.
 
 Options:
   --data-dir <path>  data directory holding the database

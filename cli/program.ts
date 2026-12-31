@@ -351,7 +351,8 @@ export function describeAliasList(rows: readonly AliasRow[], home: string): stri
     return ["No aliases entered."];
   }
   return rows.map(
-    (row) => `${displayPath(row.from, home)} counts under ${displayPath(row.to, home)}`,
+    (row) =>
+      `${displayPath(row.from, home)} counts under ${displayPath(row.to, home)}${row.by === "entered" ? "" : " (joined automatically: same first Git commit)"}`,
   );
 }
 
@@ -420,6 +421,11 @@ export function describeIngest(outcome: IngestCommandOutcome): string[] {
         : `Status line: ${run.spoolLinesFromOtherPath} readings were already stored from the spool at its earlier path (the data folder was moved or copied), so they weren't stored twice.`,
     ),
     `Reported for review: ${totals.malformedLines} malformed log lines${run.unreadable === 0 ? "" : `, ${run.unreadable} files or folders that couldn't be read this run (skipped)`}.`,
+    // Said when it happens, with the way back, since nobody asked for it (D-115).
+    ...outcome.repositoriesRenamed.map(
+      (r) =>
+        `Repositories: ${r.from} is gone and ${r.to} has the same first Git commit, so it now counts there. To undo: nilometer alias remove "${r.from}"`,
+    ),
     ...describeMachinesStep(outcome.machines),
     ...describePricesStep(outcome.prices),
     ...optionalLine(describeTightened(outcome.permissionsTightened)),
@@ -1235,7 +1241,7 @@ export function buildProgram(deps: CliDeps, setExitCode: (code: number) => void)
   alias
     .command("set <old-path> <new-path>")
     .description(
-      "Count every request under <old-path> as <new-path>. Re-entering an old path replaces its target.",
+      "Count every request under <old-path> and its subfolders as <new-path>. Re-entering an old path replaces its target.",
     )
     .option("--data-dir <path>", "data directory holding the database")
     .action((from: string, to: string, flags: PlanPriceFlags) => {
@@ -1258,7 +1264,7 @@ export function buildProgram(deps: CliDeps, setExitCode: (code: number) => void)
 
   alias
     .command("list")
-    .description("List the entered aliases.")
+    .description("List the aliases: those entered, and renames found by a shared first commit.")
     .option("--data-dir <path>", "data directory holding the database")
     .action((flags: PlanPriceFlags) => {
       setExitCode(
@@ -1275,14 +1281,14 @@ export function buildProgram(deps: CliDeps, setExitCode: (code: number) => void)
 
   alias
     .command("remove <old-path>")
-    .description("Stop counting <old-path> under another path.")
+    .description("Stop counting <old-path> under another path, for good.")
     .option("--data-dir <path>", "data directory holding the database")
     .action((from: string, flags: PlanPriceFlags) => {
       setExitCode(
         report(deps, () => {
           const path = normalizeRepositoryPath(from, deps.home);
           const { result, tightened } = withPlanDatabase(toPlanDatabaseOptions(flags, deps), (db) =>
-            removeAlias(db, path),
+            removeAlias(db, path, deps.now),
           );
           noteTightened(deps, tightened);
           return {

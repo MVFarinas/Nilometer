@@ -20,6 +20,7 @@ import { HAS_POSIX_MODES } from "../../setup/platform.js";
 import {
   BAD_PORT,
   type CliDeps,
+  describeAliasList,
   describeIngest,
   describeInit,
   describePlanPriceList,
@@ -199,6 +200,7 @@ describe("describeIngest", () => {
     },
     derived: { lines: 30, rebuilt: false },
     repositoriesResolved: 2,
+    repositoriesRenamed: [],
     totals: {
       requests: 12,
       unkeyedRequests: 2,
@@ -224,6 +226,29 @@ describe("describeIngest", () => {
       "Status line: 7 readings, 8 undecodable spool lines, 9 flagged window values, 11 hook append failures.",
       "Reported for review: 6 malformed log lines.",
       "Database: /d/usage.db",
+    ]);
+  });
+
+  it("says when it joined a renamed repository, and how to undo it (D-115)", () => {
+    expect(
+      describeIngest({
+        ...outcome,
+        repositoriesRenamed: [{ from: "/work/old", to: "/work/new" }],
+      }),
+    ).toContain(
+      'Repositories: /work/old is gone and /work/new has the same first Git commit, so it now counts there. To undo: nilometer alias remove "/work/old"',
+    );
+    expect(
+      describeAliasList(
+        [
+          { from: "/work/old", to: "/work/new", enteredAt: "x", by: "first_commit" },
+          { from: "/work/a", to: "/work/b", enteredAt: "x", by: "entered" },
+        ],
+        "/home/example",
+      ),
+    ).toEqual([
+      "/work/old counts under /work/new (joined automatically: same first Git commit)",
+      "/work/a counts under /work/b",
     ]);
   });
 
@@ -283,6 +308,7 @@ describe("describeIngest wording", () => {
       },
       derived: { lines: 4, rebuilt: false },
       repositoriesResolved: 0,
+      repositoriesRenamed: [],
       totals: {
         requests: 4,
         unkeyedRequests: 0,

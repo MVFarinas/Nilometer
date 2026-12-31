@@ -198,3 +198,61 @@ export function formatCoverage(
   }
   return `${start.date} ${start.time} to ${end.date} ${end.time} (${timeZone})`;
 }
+
+/**
+ * Names a zone in its short form at an instant, since a zone's name changes with its clocks.
+ * @param iso - ISO-8601 instant.
+ * @param timeZone - IANA zone.
+ * @returns E.g. `MST`, or `GMT+9` for a zone English has no abbreviation for.
+ */
+export function formatZone(iso: string, timeZone: string): string {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "short" }).formatToParts(
+    new Date(iso),
+  );
+  // Every engine returns the part when it is asked for; the full name covers one that doesn't.
+  return parts.find((part) => part.type === "timeZoneName")?.value ?? timeZone;
+}
+
+/** Day-name formatters, one per zone and shape, for the same reason as {@link FORMATTERS}. */
+const DAY_FORMATTERS = new Map<string, Intl.DateTimeFormat>();
+
+/**
+ * Formats an instant's local date or day with one of the short shapes the Overview labels use.
+ * @param iso - ISO-8601 instant.
+ * @param timeZone - IANA zone.
+ * @param shape - `day` for `Dec 14`, `weekday` for `Mon`.
+ * @returns The text, always in English like the rest of the report.
+ */
+function formatShort(iso: string, timeZone: string, shape: "day" | "weekday"): string {
+  const key = `${shape} ${timeZone}`;
+  const formatter =
+    DAY_FORMATTERS.get(key) ??
+    new Intl.DateTimeFormat(
+      "en-US",
+      shape === "day"
+        ? { timeZone, month: "short", day: "numeric" }
+        : { timeZone, weekday: "short" },
+    );
+  DAY_FORMATTERS.set(key, formatter);
+  return formatter.format(new Date(iso));
+}
+
+/**
+ * Names a local date where there's no room for a full one; the full one is always nearby.
+ * @param iso - ISO-8601 instant.
+ * @param timeZone - IANA zone.
+ * @returns E.g. `Dec 14`.
+ */
+export function formatDay(iso: string, timeZone: string): string {
+  return formatShort(iso, timeZone, "day");
+}
+
+/**
+ * Names a local day of the week.
+ * @param iso - ISO-8601 instant.
+ * @param timeZone - IANA zone.
+ * @returns E.g. `Mon`.
+ */
+export function formatWeekday(iso: string, timeZone: string): string {
+  return formatShort(iso, timeZone, "weekday");
+}

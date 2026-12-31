@@ -233,12 +233,12 @@ On Node 24 before 24.15, `npm ci` prints `EBADENGINE` warnings for three lint pl
 |---|---|
 | `nilometer init` | Install the hook (wrapping any existing status line), then backfill from session logs |
 | `nilometer ingest` | Read new session log lines and status line readings into the database. `--full` rereads everything; `--json` prints the outcome as JSON |
-| `nilometer report` | Print what was observed, then projections in a separate section. `--json` prints unrounded rows and every label. `--save` also writes a dated copy (`report_YYYY-MM-DD_HHMMSS.txt` and `.json`) to `~/.local/share/nilometer/reports/`; `--save --html` adds a self-contained `.html` page with the same name, which works offline and makes no network requests. The page opens on an overview, has one tab per chart, and keeps the projections in their own labelled tabs. `--save --html --open` also opens the saved page in your browser; if it can't, the command says where the page is and still succeeds |
+| `nilometer report` | Print what was observed, then projections in a separate section. `--json` prints unrounded rows and every label. `--save` also writes a dated copy (`report_YYYY-MM-DD_HHMMSS.txt` and `.json`) to `~/.local/share/nilometer/reports/`; `--save --html` adds a self-contained `.html` page with the same name, which works offline and makes no network requests. The page opens on an overview: this week's usage now, this week beside your earlier ones, or past weeks, over 4 weeks, 8 weeks or everything recorded. Each tab leads with one large picture, and the projections keep their own labelled tabs. `--save --html --open` also opens the saved page in your browser; if it can't, the command says where the page is and still succeeds |
 | `nilometer view` | Show the report page in your browser from your own computer, with a **Refresh** button that reads new log lines and rebuilds the page in place, on the tab you're on. Runs until you press Ctrl+C. It listens on 127.0.0.1 only, behind a random address made for each run. `--port <n>` picks the port; `--no-open` prints the address without opening a browser |
 | `nilometer explain <metric>` | List the events behind a number in the report, with the file, line, and byte each came from, and add them back up. Metrics: `limit-hits`, `mid-task`, `lockout`, `by-plan`, `not-resumed`, `headroom`, `peak`, `crossings`, `unattributed`, `by-model`, `by-repo`, `by-machine`, `burn-rate`, `api-list-price`, `price-by-machine` |
 | `nilometer plan-price set <YYYY-MM> <usd> --name <plan>` | Record your plan's USD list price per month from that month on, shown beside API list price. `plan-price list` shows what's entered |
 | `nilometer prices update` | Download the latest reviewed price table, so new models are priced without a new version. `prices status` shows which prices are in use and which requests have none; `prices auto on` lets an ingest do the download, at most once a day, and `prices auto off` stops it ([D-107](decisions.md), [below](#keeping-prices-current)) |
-| `nilometer alias set <old-path> <new-path>` | Count a renamed or moved project's old path under its new one, so it shows as one repository. The report lists every alias you entered under the repository table. `alias list` shows them; `alias remove <old-path>` undoes one ([D-092](decisions.md)) |
+| `nilometer alias set <old-path> <new-path>` | Count a renamed or moved project's old path, and its subfolders, under its new one, so it shows as one repository. A Git repository renamed while Nilometer is in use is joined automatically, by its first commit, once its old folder is gone. The report lists every alias under the repository table and says which were automatic. `alias list` shows them; `alias remove <old-path>` undoes either kind for good ([D-092](decisions.md), [D-115](decisions.md)) |
 | `nilometer machines folder <path> --name <name>` | Combine this machine with your others through a folder you already sync. Each ingest writes this machine's records there and reads the others'. `machines list` shows them; `machines leave` stops, and `--remove-export` also deletes this machine's records from the folder ([D-101](decisions.md), [below](#combining-your-machines)) |
 | `nilometer uninstall` | Remove the hook and restore the status line setting it replaced. Recorded data is kept |
 | `nilometer --version` | Print the installed version |
@@ -275,7 +275,7 @@ If you use Claude Code on more than one computer, run this on each, with the sam
 nilometer machines folder ~/Library/Mobile\ Documents/com~apple~CloudDocs --name "Desk"
 ```
 
-From then on every ingest, and so every `report`, `view` and Refresh, writes this machine's records to `<folder>/nilometer/<machine ID>/` and reads every other machine's. The report and page gain a **By machine** section: each machine's requests and tokens, its span and last export, and, among the projections, its share of your recorded usage at API list price.
+From then on every ingest, and so every `report`, `view` and Refresh, writes this machine's records to `<folder>/nilometer/<machine ID>/` and reads every other machine's. The report gains a **By machine** section, and the page lists the machines under **Where it went**: each machine's requests and tokens, its span and last export, and, among the projections, its share of your recorded usage at API list price.
 
 - **Same account only.** Each machine writes a hash of the Claude account it's logged in to, read from Claude Code's config. A machine on another account is refused and listed, never merged. The check is the account logged in now: logs from before a switch of accounts are counted under the current one.
 - **Usage elsewhere is named, not numbered.** Claude.ai, the mobile app, Claude Design and computers you haven't added are in the account's window percentages and in no machine's row.
@@ -444,9 +444,6 @@ projections. *Built and audited 2026-09-13, and in daily use since.* Windows fol
 - **Install without cloning.** Installing means cloning this repository today. Publishing to npm is
   planned, not scheduled; the data directory, database schema, and hook marker stay compatible
   either way, so an existing install keeps its history.
-- **Repository aliases**, so a project that was renamed or moved counts as one instead of two.
-  Nothing in the logs links an old path to a new one ([D-028](decisions.md)), so the alias has to
-  come from you.
 - **Linux beyond CI.** The test suite passes on Linux in CI, but nobody has yet run the hook on a
   Linux desktop for a week and compared the result.
 - **A limit hit recorded while the tool is running.** The interruption metrics — the count, the

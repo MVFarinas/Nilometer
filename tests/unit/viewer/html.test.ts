@@ -33,25 +33,17 @@ import {
   mergeEvents,
   renderHtmlReport,
 } from "../../../viewer/html.js";
+import { OVERVIEW_LABELS } from "../../../viewer/html-overview.js";
 import { LABELS, describeBurnRate } from "../../../viewer/render.js";
+import { overviewRanges, overviewWeek } from "./overview-fixture.js";
 
 vi.mock("../../../viewer/html-charts.js", async (importOriginal) => ({
   // The sentence and the bar count are wording and layout the page shares with the charts; kept real.
   burnSentence: (await importOriginal<typeof import("../../../viewer/html-charts.js")>())
     .burnSentence,
-  REPO_BARS: 10,
-  renderRepoBars: vi.fn(() => '<svg id="chart-repos"></svg>'),
-  renderBurnRate: vi.fn(
-    (input: { burn: { window: string } }) => `<svg id="chart-burn-${input.burn.window}"></svg>`,
-  ),
-  renderCoverage: vi.fn(() => '<svg id="chart-coverage"></svg>'),
-  renderGauge: vi.fn(() => '<svg id="chart-gauge"></svg>'),
   renderWindowSeries: vi.fn(
     (series: WindowSeries) => `<svg id="chart-series-${series.window}"></svg>`,
   ),
-  renderLockouts: vi.fn(() => '<svg id="chart-lockouts"></svg>'),
-  renderModelBars: vi.fn(() => '<svg id="chart-models"></svg>'),
-  renderMonthBars: vi.fn(() => '<svg id="chart-months"></svg>'),
 }));
 
 /**
@@ -79,6 +71,55 @@ const FIRST_WINDOW: GaugeWindow = {
 
 /** Synthetic report data for the scenario, as `loadHtmlData` would return it. */
 const DATA: HtmlReportData = {
+  // The one weekly window, open and at 16% (reading 14), with the scenario's one lockout in it.
+  overview: overviewRanges({
+    weeks: [
+      overviewWeek("2026-09-03T00:00:00.000Z", 16, {
+        open: true,
+        lastAtUtc: at("13:05:10"),
+        lockouts: 1,
+        lockoutEvents: [8],
+      }),
+    ],
+    weeksSpan: { from: at("10:00:05"), to: at("13:05:10") },
+    lockouts: 1,
+    lockoutSeconds: 3600,
+    lockoutEvents: [8],
+    models: [{ model: "claude-opus-5", requests: 3, outputTokens: 360, events: [4, 6, 10] }],
+    repos: [
+      {
+        repository: null,
+        kind: "unresolved",
+        requests: 4,
+        outputTokens: 460,
+        events: [2, 4, 6, 10],
+      },
+    ],
+    logsSpan: { from: at("10:00:00"), to: at("13:05:10") },
+  }),
+  fiveHours: {
+    // The first starts at 08:00 and the second at 13:00, both in the one week.
+    windows: [
+      {
+        startUtc: at("08:00:00"),
+        resetAtUtc: at("13:00:00"),
+        weekResetAtUtc: "2026-09-10T00:00:00.000Z",
+        reachedLimit: true,
+      },
+      {
+        startUtc: at("13:00:00"),
+        resetAtUtc: at("18:00:00"),
+        weekResetAtUtc: "2026-09-10T00:00:00.000Z",
+        reachedLimit: false,
+      },
+    ],
+    ranges: (["4", "8", "all"] as const).map((key) => ({
+      key,
+      windows: 2,
+      reached: 1,
+      events: [8, 13, 14],
+    })),
+  },
   timeZone: "UTC",
   lastIngestAt: at("13:10:00"),
   generatedAtUtc: at("14:00:00"),
@@ -149,6 +190,7 @@ const DATA: HtmlReportData = {
   lockouts: [
     {
       lockedFromUtc: at("12:00:00"),
+      limit: "five_hour",
       lockedUntilUtc: at("13:00:00"),
       seconds: 3600,
       hits: 1,
@@ -204,6 +246,7 @@ const DATA: HtmlReportData = {
   latestWeek: null,
   machinePrices: [],
   repositoryAliases: [],
+  movedFolders: [],
   // Both windows open at the last reading (13:05:10), latest reset first, as the text report lists them.
   // 7-day: 16% after 13 h 5 m 10 s (47,110 s), so 16 / (47110 / 3600) points per hour, reaching
   // 100% at 2026-09-03 00:00 + 100 * 47110 / 16 s = 2026-09-06 09:47:17.5. 5-hour: 2% after 310 s,
@@ -219,6 +262,7 @@ const DATA: HtmlReportData = {
       ratePerHour: 16 / (47110 / 3600),
       projectedLimitAtUtc: "2026-09-06T09:47:17.500Z",
       limitBeforeReset: true,
+      projectedAtReset: null,
       span: { from: at("10:00:05"), to: at("13:05:10") },
       events: [14],
     },
@@ -232,6 +276,7 @@ const DATA: HtmlReportData = {
       ratePerHour: 2 / (310 / 3600),
       projectedLimitAtUtc: at("17:18:20"),
       limitBeforeReset: true,
+      projectedAtReset: null,
       span: { from: at("10:00:05"), to: at("13:05:10") },
       events: [14],
     },
@@ -267,6 +312,16 @@ const DATA: HtmlReportData = {
 /** The same report with nothing recorded: no windows, no lockouts, no requests. */
 const EMPTY: HtmlReportData = {
   ...DATA,
+  overview: overviewRanges(),
+  fiveHours: {
+    windows: [],
+    ranges: (["4", "8", "all"] as const).map((key) => ({
+      key,
+      windows: 0,
+      reached: 0,
+      events: [],
+    })),
+  },
   lastIngestAt: null,
   coverage: [
     { source: "session_logs", span: { from: null, to: null } },
@@ -325,12 +380,21 @@ interface PageHelpers {
   parseIds(text: string): number[];
   /** Merges ID lists. */
   union(lists: number[][]): number[];
-  /** Lists events as `explain` prints them. */
-  eventLines(
+  /** Groups events by project and session, each line as `explain` prints it (D-113). */
+  groupEvents(
     ids: number[],
-    data: { timeZone: string; files: string[]; events: HtmlReportData["events"] },
+    data: {
+      timeZone: string;
+      files: string[];
+      folders: Record<string, string>;
+      events: HtmlReportData["events"];
+    },
     limit: number,
-  ): { lines: string[]; more: number };
+  ): {
+    name: string;
+    count: number;
+    parts: { name: string; count: number; lines: string[]; more: number }[];
+  }[];
   /** Names a selected element for its panel. */
   labelOf(el: FakeElement): string;
   /** Picks the tab a page address names (step G2.1). */
@@ -425,7 +489,7 @@ function pageHelpers(html: string): PageHelpers {
     formatAt: (iso, zone) => nm.formatAt(iso, zone),
     parseIds: (text) => here(nm.parseIds(text)),
     union: (lists) => here(nm.union(lists)),
-    eventLines: (ids, data, limit) => here(nm.eventLines(ids, data, limit)),
+    groupEvents: (ids, data, limit) => here(nm.groupEvents(ids, data, limit)),
     labelOf: (el) => nm.labelOf(el),
     tabFromHash: (hash, keys) => nm.tabFromHash(hash, keys),
     nextTab: (index, key, count) => nm.nextTab(index, key, count),
@@ -469,13 +533,27 @@ describe("the page shell", () => {
       html.startsWith('<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">'),
     ).toBe(true);
     expect(html).toContain('<meta name="viewport" content="width=device-width, initial-scale=1">');
-    expect(html).toContain("<title>Claude subscription usage | Nilometer</title>");
+    expect(html).toContain("<title>Nilometer</title>");
+    expect(html).toContain("<h1>Nilometer</h1>");
     expect(html.endsWith("</body>\n</html>\n")).toBe(true);
   });
 
   it("satisfies the contract's signature and renders the same page for the same data", () => {
     const typed: RenderHtmlReport = renderHtmlReport;
     expect(typed(DATA)).toBe(renderHtmlReport(DATA));
+  });
+
+  it("draws every menu alike: the tabs, the views and the date ranges (D-118)", () => {
+    const style = /<style>([\s\S]*?)<\/style>/.exec(renderHtmlReport(DATA))?.[1] ?? "";
+    // Outside media queries, the chosen one is colored by one rule for both kinds of button.
+    const chosen = [
+      ...style.matchAll(/^([^@\n]*\[aria-(?:selected|pressed)="true"\][^{\n]*) \{/gm),
+    ];
+    expect(chosen.map((m) => m[1])).toEqual([
+      '.nm-tab[aria-selected="true"], .nm-pick button[aria-pressed="true"]',
+    ]);
+    // The projected tabs keep their dashed line (principle 2).
+    expect(style).toContain(".nm-tabgroup-projected { padding-left: 20px; border-left: 2px dashed");
   });
 
   it("defines every shared theme token for light and again for dark, and paints the body from one", () => {
@@ -516,8 +594,8 @@ describe("explanations behind an i beside each heading (D-091)", () => {
 
   it("gives each explained section one button that names what it explains and controls its text", () => {
     for (const [id, heading] of [
-      ["nm-gauge", LABELS.windows],
-      ["nm-lockouts", HTML_LABELS.lockoutElapsed],
+      ["nm-windows", LABELS.windows],
+      ["nm-lockouts", HTML_LABELS.lockoutsAll],
       ["nm-repos", HTML_LABELS.repos],
       ["nm-months", LABELS.apiListPrice],
     ] as const) {
@@ -527,9 +605,9 @@ describe("explanations behind an i beside each heading (D-091)", () => {
       );
       expect(part).toContain(`<span class="nm-info-text" id="${id}-info" role="note">`);
     }
-    // The usage windows' explanations, in order: how to read the values, "open", how to select.
-    expect(section(html, "nm-gauge")).toContain(
-      `<span>${escapeHtml(`${LABELS.windowsCaveat} ${HTML_LABELS.over100}`)}</span><span>${escapeHtml(LABELS.openNote)}</span><span>${escapeHtml(HTML_LABELS.seriesHint)}</span>`,
+    // The usage windows' last explanations, in order: how to read the values, then "open".
+    expect(section(html, "nm-windows")).toContain(
+      `<span>${escapeHtml(`${LABELS.windowsCaveat} ${HTML_LABELS.over100}`)}</span><span>${escapeHtml(LABELS.openNote)}</span>`,
     );
   });
 
@@ -556,31 +634,37 @@ describe("explanations behind an i beside each heading (D-091)", () => {
     expect(section(html, "nm-lockouts")).toContain(
       `<p class="caveat">${escapeHtml(HTML_LABELS.lockoutCaveat)}</p>`,
     );
-    expect(section(html, "nm-months")).toContain(escapeHtml(HTML_LABELS.notABill));
-    // "A lower bound" stays in the gauge's legend.
-    expect(section(html, "nm-gauge")).toContain(escapeHtml(HTML_LABELS.legendLast));
-    expect(HTML_LABELS.legendLast).toContain("lower bound");
+    expect(section(html, "nm-price")).toContain(escapeHtml(HTML_LABELS.notABill));
+    // An open window's figure says when it was read; "a lower bound" is behind the i (D-114).
+    expect(section(html, "nm-windows")).toContain("As of Thu 13:05, resets Thu 18:00");
   });
 });
 
 describe("the header", () => {
-  it("states the zone, the last ingest, and when the report was produced", () => {
+  /**
+   * Cuts the footer out of a page.
+   * @param html - The page.
+   * @returns The footer.
+   */
+  const footerOf = (html: string): string =>
+    html.slice(html.indexOf('<footer class="nm-foot">'), html.indexOf("</footer>"));
+
+  it("states the last ingest with its zone, and leaves the rest to the footer (D-112)", () => {
     // 13:10:00Z and 14:00:00Z shown in UTC.
-    expect(renderHtmlReport(DATA)).toContain(
-      "Times are in UTC. Last ingest: 2026-09-03 13:10. Report produced: 2026-09-03 14:00.",
-    );
+    const html = renderHtmlReport(DATA);
+    expect(html).toContain('<p class="meta">Last ingest: 2026-09-03 13:10 UTC</p>');
+    expect(footerOf(html)).toContain("Times are in UTC. Report produced: 2026-09-03 14:00.");
   });
 
   it("converts the header times to the display zone", () => {
     // America/Denver is UTC-6 in September (MDT): 13:10Z is 07:10 and 14:00Z is 08:00.
     const html = renderHtmlReport({ ...DATA, timeZone: "America/Denver" });
-    expect(html).toContain(
-      "Times are in America/Denver. Last ingest: 2026-09-03 07:10. Report produced: 2026-09-03 08:00.",
-    );
+    expect(html).toContain("Last ingest: 2026-09-03 07:10 MDT</p>");
+    expect(html).toContain("Times are in America/Denver. Report produced: 2026-09-03 08:00.");
   });
 
   it("says none yet when nothing has been ingested", () => {
-    expect(renderHtmlReport(EMPTY)).toContain("Last ingest: none yet.");
+    expect(renderHtmlReport(EMPTY)).toContain("Last ingest: none yet</p>");
   });
 
   it("warns in the header when the status line's hook file is missing, in the text report's words (D-081)", () => {
@@ -593,16 +677,27 @@ describe("the header", () => {
     expect(header).toContain('<div class="hook-warning" role="note">');
     expect(header).toContain(`<p class="caveat">${escapeHtml(LABELS.hookMissing)}</p>`);
     expect(header).toContain('<p class="meta">Missing hook file: ~/old/hooks/statusline.sh</p>');
-    // Above the privacy note, so it's the first thing read after the times.
-    expect(header.indexOf("hook-warning")).toBeLessThan(header.indexOf('class="privacy"'));
     expect(renderHtmlReport(DATA)).not.toContain('class="hook-warning"');
   });
 
-  it("carries the privacy note, since the file holds session IDs and paths (README Privacy)", () => {
-    const html = renderHtmlReport(DATA);
-    const header = html.slice(html.indexOf('<header class="nm-head">'), html.indexOf("</header>"));
-    expect(header).toContain(`<p class="privacy">${escapeHtml(HTML_LABELS.privacy)}</p>`);
-    expect(HTML_LABELS.privacy).toContain("session IDs");
+  it("carries the privacy policy in a pop-up, opened from a button that is all the footer shows (README Privacy, D-113)", () => {
+    const footer = footerOf(renderHtmlReport(DATA));
+    expect(footer).toContain(
+      '<button type="button" class="nm-link" popovertarget="nm-privacy">Privacy Policy</button>',
+    );
+    // Everything else in the footer is inside the pop-up.
+    const popup = footer.slice(footer.indexOf('<div id="nm-privacy"'));
+    expect(popup).toContain(" popover ");
+    for (const point of [HTML_LABELS.privacyLocal, ...HTML_LABELS.privacy]) {
+      expect(popup).toContain(`<li>${escapeHtml(point)}</li>`);
+    }
+    expect(HTML_LABELS.privacy.join(" ")).toContain("session IDs");
+  });
+
+  it("doesn't say data stays on this computer when machines are combined (D-103)", () => {
+    const footer = footerOf(renderHtmlReport({ ...DATA, combining: true }));
+    expect(footer).toContain(escapeHtml(HTML_LABELS.privacyCombining));
+    expect(footer).not.toContain(escapeHtml(HTML_LABELS.privacyLocal));
   });
 });
 
@@ -613,10 +708,9 @@ describe("the sections", () => {
     // UTC, so the second time drops its date and the minutes are truncated: 10:00 to 13:05.
     const both =
       "Covers: session logs 2026-09-03 10:00 to 13:05 (UTC); status line 2026-09-03 10:00 to 13:05 (UTC)";
-    expect(section(html, "nm-coverage")).toContain(`<p class="span">${both}</p>`);
     expect(section(html, "nm-lockouts")).toContain(`<p class="span">${both}</p>`);
-    expect(section(html, "nm-gauge")).toContain(
-      '<p class="span">Covers: status line 2026-09-03 10:00 to 13:05 (UTC). Readings start when the collector is installed.</p>',
+    expect(section(html, "nm-windows")).toContain(
+      '<p class="span">Covers: status line 2026-09-03 10:00 to 13:05 (UTC)</p>',
     );
     expect(section(html, "nm-models")).toContain(
       '<p class="span">Covers: session logs 2026-09-03 10:00 to 13:05 (UTC)</p>',
@@ -628,24 +722,14 @@ describe("the sections", () => {
   });
 
   it("gives every chart a table view", () => {
-    // Coverage 1, gauge 1, one per series (3), lockouts 1, models 1, repositories 1, burn rate 1,
-    // months 1: 10 (D-084 added repositories and burn rate to the page).
-    expect(renderHtmlReport(DATA).split('<details class="nm-table">')).toHaveLength(10 + 1);
+    // Usage windows 1, one per series (3), lockouts 1, models 1, repositories 1, burn rate 1, months 1: 9
+    // (D-084 added repositories and burn rate to the page); past weeks 1 per range: 12.
+    expect(renderHtmlReport(DATA).split('<details class="nm-table">')).toHaveLength(12 + 1);
   });
 
   it("places each chart in its own section with the chart options the page uses", () => {
-    const html = renderHtmlReport(DATA);
+    renderHtmlReport(DATA);
     const options = { timeZone: "UTC", width: 960 };
-    expect(section(html, "nm-coverage")).toContain('<svg id="chart-coverage">');
-    expect(section(html, "nm-gauge")).toContain('<svg id="chart-gauge">');
-    expect(section(html, "nm-lockouts")).toContain('<svg id="chart-lockouts">');
-    expect(section(html, "nm-models")).toContain('<svg id="chart-models">');
-    expect(section(html, "nm-months")).toContain('<svg id="chart-months">');
-    expect(charts.renderCoverage).toHaveBeenCalledWith(DATA.coverage, options);
-    expect(charts.renderGauge).toHaveBeenCalledWith(DATA.gauge, options);
-    expect(charts.renderLockouts).toHaveBeenCalledWith(DATA.lockouts, options);
-    expect(charts.renderModelBars).toHaveBeenCalledWith(DATA.models, options);
-    expect(charts.renderMonthBars).toHaveBeenCalledWith(DATA.months, options);
     // Every window's series is drawn up front, one call each.
     expect(charts.renderWindowSeries).toHaveBeenCalledTimes(3);
     for (const series of DATA.series) {
@@ -655,7 +739,7 @@ describe("the sections", () => {
 
   it("wraps each window's series in a closed container keyed like its gauge column", () => {
     const html = renderHtmlReport(DATA);
-    const gauge = section(html, "nm-gauge");
+    const gauge = section(html, "nm-windows");
     for (const key of [
       "five_hour|2026-09-03T13:00:00.000Z",
       "five_hour|2026-09-03T18:00:00.000Z",
@@ -682,7 +766,7 @@ describe("the sections", () => {
 
   it("holds each closed series in noscript, all but its summary, and fills it on opening (D-109)", () => {
     const html = renderHtmlReport(DATA);
-    const series = section(html, "nm-gauge").split('<details class="nm-series"').slice(1);
+    const series = section(html, "nm-windows").split('<details class="nm-series"').slice(1);
     expect(series).toHaveLength(3);
     for (const one of series) {
       const start = one.indexOf("<noscript>");
@@ -743,13 +827,13 @@ describe("the sections", () => {
     expect(rows[1]).toContain("Limit hit");
     // The 12:30 reading comes after the hit although it is listed before it.
     expect(rows[2]).toContain("101%");
-    expect(section(html, "nm-gauge")).toContain(
+    expect(section(html, "nm-windows")).toContain(
       '<p class="span">Covers: status line no data yet</p>',
     );
   });
 
   it("shows each window's peak, last reading, and hits with the events behind each", () => {
-    const body = tbody(section(renderHtmlReport(DATA), "nm-gauge"), "Usage windows");
+    const body = tbody(section(renderHtmlReport(DATA), "nm-windows"), "Usage windows");
     const first = body.split("<tr>")[1] ?? "";
     // Peak 103 from reading 13, last 103 from reading 13, one hit from line 8.
     expect(first).toContain(
@@ -771,55 +855,59 @@ describe("the sections", () => {
     expect(weekly).toContain("<td>open</td>");
     // Four weekly readings, lines 11 to 14.
     expect(weekly).toContain('data-events="11 12 13 14" data-label="Readings, weekly');
-    expect(section(renderHtmlReport(DATA), "nm-gauge")).toContain(escapeHtml(LABELS.windowsCaveat));
+    expect(section(renderHtmlReport(DATA), "nm-windows")).toContain(
+      escapeHtml(LABELS.windowsCaveat),
+    );
   });
 
   it("gives a column whose series is missing an empty Readings list, not another window's", () => {
     // Only the weekly series is present; the first 5-hour column finds none by its identity.
     const html = renderHtmlReport({ ...DATA, series: [DATA.series[2] as WindowSeries] });
-    const first = tbody(section(html, "nm-gauge"), "Usage windows").split("<tr>")[1] ?? "";
+    const first = tbody(section(html, "nm-windows"), "Usage windows").split("<tr>")[1] ?? "";
     expect(first).toContain(
       '<td class="num" data-events="" data-label="Readings, 5-hour window resetting 2026-09-03 13:00">3</td>',
     );
   });
 
-  it("counts readings captured after their reset and hits in no column under the gauge", () => {
+  it("lists what no bead shows, with its count, in the Sources of everything recorded", () => {
     const html = renderHtmlReport({
       ...DATA,
       afterReset: { count: 3, events: [15, 16, 17] },
       interruptions: { ...DATA.interruptions, hitsInNoColumn: 2, hitsInNoColumnEvents: [30, 31] },
     });
-    const gauge = section(html, "nm-gauge");
+    const gauge = section(html, "nm-windows");
     // The text report's phrase, with the three readings behind it.
     expect(gauge).toContain(
-      `<p class="caveat" data-events="15 16 17" data-label="Readings captured after their window&#39;s reset">Readings captured after their window&#39;s reset, not counted: 3</p>`,
+      ` data-events="15 16 17" data-label="Readings captured after their window&#39;s reset, not counted: 3">`,
     );
     expect(gauge).toContain(
-      '<p class="caveat" data-events="30 31" data-label="Limit hits in no column">2 limit hits aren&#39;t in any column: their windows are unknown, they have no time, or no counted window of their kind holds their time.</p>',
+      ">2 limit hits aren&#39;t in any window shown: their windows are unknown, they have no time, or no counted window of their kind holds their time.</button>",
     );
     // A single hit reads in the singular.
     const one = renderHtmlReport({
       ...DATA,
       interruptions: { ...DATA.interruptions, hitsInNoColumn: 1, hitsInNoColumnEvents: [30] },
     });
-    expect(section(one, "nm-gauge")).toContain(
-      ">1 limit hit isn&#39;t in any column: its window is unknown, it has no time, or no counted window of its kind holds its time.</p>",
+    expect(section(one, "nm-windows")).toContain(
+      ">1 limit hit isn&#39;t in any window shown: its window is unknown, it has no time, or no counted window of its kind holds its time.</button>",
     );
     // Zero of each prints neither line, as the text report omits a zero after-reset count.
-    const none = section(renderHtmlReport(DATA), "nm-gauge");
+    const none = section(renderHtmlReport(DATA), "nm-windows");
     expect(none).not.toContain("Readings captured after");
-    expect(none).not.toContain("in any column");
+    expect(none).not.toContain("in any window shown");
   });
 
-  it("counts hits in no column under an empty gauge too", () => {
-    // No readings at all, so every hit is in no column: here 1.
+  it("counts hits in no window with no readings at all too", () => {
+    // No readings at all, so no window holds any hit: here 1.
     const html = renderHtmlReport({
       ...EMPTY,
       interruptions: { ...EMPTY.interruptions, hitsInNoColumn: 1, hitsInNoColumnEvents: [8] },
     });
-    const gauge = section(html, "nm-gauge");
+    const gauge = section(html, "nm-windows");
     expect(gauge).toContain(escapeHtml(LABELS.noReadings));
-    expect(gauge).toContain('data-events="8" data-label="Limit hits in no column">1 limit hit');
+    expect(gauge).toContain(
+      'data-events="8" data-label="1 limit hit isn&#39;t in any window shown',
+    );
   });
 
   it("states elapsed lockout time with its caveats and the events behind the total", () => {
@@ -831,7 +919,7 @@ describe("the sections", () => {
     // A short heading; its definition and the hits note are behind its "i" (D-091), the caveat
     // that what happened during a lockout isn't observed stays in the body.
     expect(lockouts).toContain(
-      `<h3 id="nm-lockouts-h">${escapeHtml(HTML_LABELS.lockoutElapsed)}<span class="nm-info">`,
+      `<h3 id="nm-lockouts-h">${escapeHtml(HTML_LABELS.lockoutsAll)}<span class="nm-info">`,
     );
     expect(lockouts).toContain(
       `<span class="nm-info-text" id="nm-lockouts-info" role="note"><span>${escapeHtml(HTML_LABELS.lockoutDefinition)}</span><span>${escapeHtml(LABELS.limitHitsNote)}</span></span>`,
@@ -910,6 +998,7 @@ describe("the sections", () => {
   it("takes the total from the interruption totals, unrounded, and says why a reset has no next request", () => {
     const second: LockoutBar = {
       lockedFromUtc: at("15:00:00"),
+      limit: "five_hour",
       lockedUntilUtc: at("15:30:00"),
       seconds: 1799.6,
       hits: 2,
@@ -971,13 +1060,13 @@ describe("the sections", () => {
     expect(months).toContain(
       `<h3 id="nm-months-h">${escapeHtml(LABELS.apiListPrice)}<span class="nm-info">`,
     );
-    // Claude Code only and "not a bill" stay beside the amounts; the zone and the reasoning are
+    // Claude Code only and "not a bill" stay in sight on the card; the zone and the reasoning are
     // behind the heading's "i" (D-091).
-    expect(months).toContain(
+    expect(section(renderHtmlReport(DATA), "nm-price")).toContain(
       `<p class="caveat">${escapeHtml(`${LABELS.apiListPriceScope} ${HTML_LABELS.notABill}`)}</p>`,
     );
     expect(months).toContain(
-      `<span class="nm-info-text" id="nm-months-info" role="note"><span>Months in UTC.</span><span>${escapeHtml(HTML_LABELS.repricing)}</span></span>`,
+      `<span class="nm-info-text" id="nm-months-info" role="note"><span>Months in UTC.</span><span>${escapeHtml(LABELS.apiListPriceScope)}</span><span>${escapeHtml(HTML_LABELS.repricing)}</span></span>`,
     );
     // $0.0123 is shown as dollars and cents: $0.01.
     expect(months).toContain('data-label="At API list price, 2026-09">$0.01</td>');
@@ -1054,6 +1143,8 @@ describe("traceability of the tables (principle 4)", () => {
     LABELS.columns.repository,
     LABELS.columns.kind,
     HTML_LABELS.limitProjectedFor,
+    // Step M27: the day a week's window started names the week.
+    OVERVIEW_LABELS.weekOf,
   ]);
 
   it("gives every table cell holding a number its events, outside the identity columns", () => {
@@ -1066,8 +1157,9 @@ describe("traceability of the tables (principle 4)", () => {
       unpricedEvents: [16, 17],
     };
     const tables = parseTables(renderHtmlReport({ ...DATA, months: [month] }));
-    // Coverage, gauge, three series, lockouts, models, repositories, burn rate, months: 10.
-    expect(tables).toHaveLength(10);
+    // Gauge, three series, lockouts, models, repositories, burn rate, months: 9; and the
+    // overview's past weeks, once per date range: 12.
+    expect(tables).toHaveLength(12);
     let checked = 0;
     for (const table of tables) {
       for (const row of table.rows) {
@@ -1089,11 +1181,12 @@ describe("traceability of the tables (principle 4)", () => {
       }
     }
     // Gauge 3 rows x 4 numbers (peak, last, readings, hits) = 12; series readings 3 + 1 + 4 = 8;
-    // lockout 3 (elapsed, hits, next request); models 2 x 2 = 4; repositories 1 x 2 (requests,
+    // lockout 4 (elapsed, hits, next request, and the "5" of its limit's name, D-119); models 2 x 2 = 4; repositories 1 x 2 (requests,
     // output) = 2; burn rate 2 x 2 (last usage, rate) = 4; month 3 (amount, priced, unpriced):
-    // 12 + 8 + 3 + 4 + 2 + 4 + 3 = 36, and the lockout's "resumed by Claude Code" count (D-077):
-    // 37. The guard looked at every one of them.
-    expect(checked).toBe(37);
+    // 12 + 8 + 4 + 4 + 2 + 4 + 3 = 37, and the lockout's "resumed by Claude Code" count (D-077):
+    // 38. The overview's three tables have one week each, with 2 numbers (last reading, lockouts):
+    // 44. The guard looked at every one of them.
+    expect(checked).toBe(44);
   });
 
   it("keeps the identity columns free of number cells, so the exemption hides no count", () => {
@@ -1107,17 +1200,18 @@ describe("traceability of the tables (principle 4)", () => {
     const seen = identityCells.length;
     // None is a number cell; the header rides along, so a miss names its column.
     expect(identityCells.filter((cell) => cell.attrs.includes('class="num"'))).toEqual([]);
-    // Coverage 2 rows x 1 (Covers); gauge 3 x 4 (window, resets, peak at, reading at); series
+    // Gauge 3 x 4 (window, resets, peak at, reading at); series
     // 4 + 1 + 4 rows x 1 (time); lockouts 1 x 2 (hit, reset); models 2 x 1; repositories 1 x 2
     // (repository, kind); burn rate 2 x 4 (window, resets, reading at, limit projected for);
-    // months 1 x 3 (month, plan price, covers): 2 + 12 + 9 + 2 + 2 + 2 + 8 + 3 = 40.
-    expect(seen).toBe(40);
+    // months 1 x 3 (month, plan price, covers): 12 + 9 + 2 + 2 + 2 + 8 + 3 = 38; and the
+    // overview's 3 tables x 1 week x 2 (week, time): 44.
+    expect(seen).toBe(44);
   });
 });
 
 describe("the tabs (step G2.1, D-084)", () => {
   const html = renderHtmlReport(DATA);
-  const KEYS = ["overview", "windows", "interruptions", "models", "repos", "burn", "price"];
+  const KEYS = ["overview", "windows", "interruptions", "usage", "burn", "price"];
 
   /**
    * Cuts one tab panel out of the page.
@@ -1130,7 +1224,7 @@ describe("the tabs (step G2.1, D-084)", () => {
     return html.slice(start, next < 0 ? html.length : next);
   };
 
-  it("lists seven tabs in two labeled groups, observed first, each controlling its panel", () => {
+  it("lists six tabs in two labeled groups, observed first, each controlling its panel", () => {
     const nav = /<nav class="nm-tabbar"[\s\S]*?<\/nav>/.exec(html)?.[0] ?? "";
     expect([...nav.matchAll(/role="tablist"/g)]).toHaveLength(2);
     expect([...nav.matchAll(/data-tab="([a-z]+)"/g)].map((m) => m[1])).toEqual(KEYS);
@@ -1152,7 +1246,7 @@ describe("the tabs (step G2.1, D-084)", () => {
 
   it("keeps observed panels in the observed part and projected panels below the seam", () => {
     const seam = html.indexOf('id="nm-seam"');
-    for (const key of ["overview", "windows", "interruptions", "models", "repos"]) {
+    for (const key of ["overview", "windows", "interruptions", "usage"]) {
       const at = html.indexOf(`id="nm-tab-${key}"`);
       expect({ key, observed: at > html.indexOf('id="nm-observed"') && at < seam }).toEqual({
         key,
@@ -1168,62 +1262,27 @@ describe("the tabs (step G2.1, D-084)", () => {
   });
 
   it("puts each section in its tab", () => {
-    expect(panel("overview")).toContain('id="nm-coverage"');
-    expect(panel("windows")).toContain('id="nm-gauge"');
+    expect(panel("overview")).toContain('id="nm-now-8"');
+    expect(panel("windows")).toContain('id="nm-windows"');
     expect(panel("interruptions")).toContain('id="nm-lockouts"');
-    expect(panel("models")).toContain('id="nm-models"');
-    expect(panel("repos")).toContain('id="nm-repos"');
+    expect(panel("usage")).toContain('id="nm-delta-8"');
+    expect(panel("usage")).toContain('id="nm-models"');
+    expect(panel("usage")).toContain('id="nm-repos"');
     expect(panel("burn")).toContain('id="nm-burn"');
     expect(panel("price")).toContain('id="nm-months"');
   });
 
-  it("gives every overview card a span and numbers that list their events (principles 4, 5)", () => {
-    const overview = panel("overview");
-    // The open weekly window: last 16% at 13:05:10 (reading 14), which is also its peak.
-    expect(overview).toContain(
-      `<p class="count" data-events="14" data-label="${HTML_LABELS.weeklyNow}">${HTML_LABELS.weeklyNow}: 16% at 2026-09-03 13:05; resets 2026-09-10 00:00</p>`,
-    );
-    expect(overview).toContain(`data-events="14" data-label="${HTML_LABELS.weeklyPeak}"`);
-    // One hit (line 8), inside the one lockout of 1 h; the lockout leads (D-090).
-    expect(overview).toContain(
-      `<p class="sub" data-events="8" data-label="${LABELS.limitHits}">${LABELS.limitHits}: 1 in 1 lockout</p>`,
-    );
-    expect(overview).toContain(
-      `data-events="8" data-label="${HTML_LABELS.lockoutElapsed}">${HTML_LABELS.lockoutElapsed}: 1 h 0 m across 1 lockout</p>`,
-    );
-    // claude-opus-5, 360 output tokens; the unresolved repository, 460.
-    expect(overview).toContain(`data-events="4 6 10" data-label="${HTML_LABELS.mostModel}"`);
-    expect(overview).toContain(
-      `data-events="2 4 6 10" data-label="${HTML_LABELS.mostRepo}">${HTML_LABELS.mostRepo}: unknown (no working directory), 460 output tokens</p>`,
-    );
-    const cards = overview.split('<section class="panel nm-card nm-chart"').slice(1);
-    expect(cards).toHaveLength(4);
-    for (const card of cards) {
-      expect(card).toMatch(/<p class="span">Covers: (session logs|status line) /);
-      expect(card).toContain('<div class="nm-events" aria-live="polite" hidden></div>');
-    }
-    // Thumbnails are pictures: inert, so they add no keyboard stops (D-084).
-    expect([...overview.matchAll(/<div class="nm-thumb" inert aria-hidden="true">/g)]).toHaveLength(
-      4,
-    );
-    // No projection on the overview (principle 2).
-    expect(overview).not.toMatch(/project|estimat/i);
+  it("puts no projection on the overview, and says where its numbers come from (principle 2)", () => {
+    expect(panel("overview")).toContain('<div class="nm-ov" data-view="now">');
+    expect(panel("overview")).not.toMatch(/project|estimat/i);
   });
 
-  it("draws repositories with the home directory and a table of every row", () => {
-    // Rendered here: beforeEach clears the stubs' calls, so the shared page above has none.
+  it("lists every repository, shortened against the home directory", () => {
     const repos = section(renderHtmlReport(DATA), "nm-repos");
-    expect(charts.renderRepoBars).toHaveBeenCalledWith(
-      { bars: DATA.repos, home: "" },
-      { timeZone: "UTC", width: 960 },
-    );
     expect(repos).toContain(escapeHtml(HTML_LABELS.repoCaveat));
     expect(repos).toContain(
       '<td class="num" data-events="2 4 6 10" data-label="Requests, unknown (no working directory)">4</td>',
     );
-    // One repository, present: no faded key and no remainder key.
-    expect(repos).not.toContain("k-faded");
-    expect(repos).not.toContain("k-other");
     const gone = section(
       renderHtmlReport({
         ...DATA,
@@ -1240,32 +1299,26 @@ describe("the tabs (step G2.1, D-084)", () => {
       }),
       "nm-repos",
     );
-    expect(gone).toContain("k-faded");
     expect(gone).toContain("<td>~/x</td><td>directory no longer exists</td>");
   });
 
   it("states each open window's burn rate in the text report's words, with the reading behind it", () => {
-    const burn = section(renderHtmlReport(DATA), "nm-burn");
-    expect(burn).toContain('<p class="eyebrow projected">Projected</p>');
-    expect(burn).toContain(escapeHtml(LABELS.burnRatePremise));
-    for (const window of DATA.burn) {
-      expect(burn).toContain(
-        `data-events="14" data-label="Burn rate, ${window.window === "five_hour" ? "5-hour" : "weekly"} window resetting`,
-      );
-      expect(burn).toContain(escapeHtml(burnSentenceFor(window)));
-      expect(charts.renderBurnRate).toHaveBeenCalledWith(
-        {
-          burn: window,
-          series: DATA.series.find(
-            (s) => s.window === window.window && s.resetAtUtc === window.resetAtUtc,
-          ),
-        },
-        { timeZone: "UTC", width: 960 },
-      );
-    }
-    expect(section(renderHtmlReport({ ...DATA, burn: [] }), "nm-burn")).toContain(
-      escapeHtml(HTML_LABELS.noOpenWindow),
-    );
+    const html = renderHtmlReport(DATA);
+    // The table's own section, below the cards.
+    const table = section(html, "nm-burn");
+    expect(table).toContain('<p class="eyebrow projected">Projected</p>');
+    expect(table).toContain(escapeHtml(LABELS.burnRatePremise));
+    DATA.burn.forEach((window, i) => {
+      const card = section(html, `nm-open-${String(i)}`);
+      expect(card).toContain('<p class="eyebrow projected">Projected</p>');
+      // The premise is in sight, not only behind an "i" (principle 2).
+      expect(card).toContain(`<p class="caveat">${escapeHtml(LABELS.burnRatePremise)}</p>`);
+      expect(card).toContain(escapeHtml(burnSentenceFor(window)));
+      expect(card).toContain('data-events="14"');
+    });
+    const none = renderHtmlReport({ ...DATA, burn: [] });
+    expect(section(none, "nm-burn")).toContain(escapeHtml(HTML_LABELS.noOpenWindow));
+    expect(none).not.toContain('id="nm-open-0"');
   });
 
   it("moves between tabs with the arrow keys, Home, and End, wrapping at both ends", () => {
@@ -1280,9 +1333,9 @@ describe("the tabs (step G2.1, D-084)", () => {
 
   it("opens the tab the page address names, else the overview", () => {
     const nm = pageHelpers(html);
-    expect(nm.tabFromHash("#repos", KEYS)).toBe("repos");
+    expect(nm.tabFromHash("#usage", KEYS)).toBe("usage");
     expect(nm.tabFromHash("burn", KEYS)).toBe("burn");
-    expect(nm.tabFromHash("#nm-gauge", KEYS)).toBe("overview");
+    expect(nm.tabFromHash("#nm-windows", KEYS)).toBe("overview");
     expect(nm.tabFromHash("", KEYS)).toBe("overview");
   });
 
@@ -1357,29 +1410,9 @@ describe("interruptions per plan period (step G2.2, D-075)", () => {
     expect(lockouts).toContain("<td>no plan entered</td><td>before 2026-09</td>");
   });
 
-  it("shows no table and no lanes while no plan is entered", () => {
+  it("shows no per-plan table while no plan is entered", () => {
     const html = renderHtmlReport(DATA);
     expect(html).not.toContain(HTML_LABELS.byPlanCaption);
-    expect(charts.renderLockouts).toHaveBeenCalledWith(DATA.lockouts, {
-      timeZone: "UTC",
-      width: 960,
-    });
-  });
-
-  it("adds a line per plan to the overview's interruptions card", () => {
-    const html = renderHtmlReport(PLANS);
-    const card = section(html, "nm-card-interruptions");
-    expect(card).toContain(
-      `<p class="sub" data-events="8" data-label="${LABELS.columns.lockouts}, Max 5x">Max 5x, 2026-09 onward: 1 lockout</p>`,
-    );
-    expect(card).toContain(
-      `data-events="" data-label="${LABELS.columns.lockouts}, no plan entered">no plan entered, before 2026-09: 0 lockouts</p>`,
-    );
-    // The chart is drawn with each bar's period, so it can draw its lanes.
-    expect(charts.renderLockouts).toHaveBeenCalledWith(PLANS.lockouts, {
-      timeZone: "UTC",
-      width: 960,
-    });
   });
 });
 
@@ -1394,25 +1427,14 @@ describe("Claude Code's logged resumption (step G2.4, D-077)", () => {
     })),
   };
 
-  it("counts it in the lockout table and keys the ring, only when one was logged", () => {
+  it("counts it in the lockout table", () => {
     const resumed = section(renderHtmlReport(RESUMED), "nm-lockouts");
     expect(resumed).toContain(
       '<td class="num" data-events="21" data-label="Resumed by Claude Code, Lockout from 2026-09-03 12:00">1</td>',
     );
-    expect(resumed).toContain(`<i class="k-resumed"></i>${escapeHtml(HTML_LABELS.legendResumed)}`);
     const none = section(renderHtmlReport(DATA), "nm-lockouts");
     expect(none).toContain(
       'data-label="Resumed by Claude Code, Lockout from 2026-09-03 12:00">0</td>',
-    );
-    expect(none).not.toContain("k-resumed");
-  });
-
-  it("adds a line to the overview's interruptions card", () => {
-    expect(section(renderHtmlReport(RESUMED), "nm-card-interruptions")).toContain(
-      '<p class="sub" data-events="21" data-label="Resumed by Claude Code">Resumed by Claude Code after a lockout: 1 session</p>',
-    );
-    expect(section(renderHtmlReport(DATA), "nm-card-interruptions")).not.toContain(
-      "after a lockout",
     );
   });
 });
@@ -1420,10 +1442,7 @@ describe("Claude Code's logged resumption (step G2.4, D-077)", () => {
 describe("the empty report", () => {
   it("says what is missing instead of drawing empty charts, and keeps every span and the seam", () => {
     const html = renderHtmlReport(EMPTY);
-    expect(section(html, "nm-coverage")).toContain(
-      '<p class="span">Covers: session logs no data yet; status line no data yet</p>',
-    );
-    expect(section(html, "nm-gauge")).toContain(escapeHtml(LABELS.noReadings));
+    expect(section(html, "nm-windows")).toContain(escapeHtml(LABELS.noReadings));
     expect(html).not.toContain('class="nm-series"');
     expect(section(html, "nm-lockouts")).toContain(">0 s</span> across 0 lockouts</p>");
     expect(section(html, "nm-lockouts")).toContain(escapeHtml(HTML_LABELS.noLockouts));
@@ -1433,12 +1452,9 @@ describe("the empty report", () => {
       '<p class="span">Covers: session logs no data yet</p>',
     );
     expect(html).toContain(`<h2 class="seam" id="nm-seam">${escapeHtml(LABELS.projected)}</h2>`);
-    // Only the coverage chart is drawn; the rest have nothing to draw.
-    expect(charts.renderGauge).not.toHaveBeenCalled();
+    // Nothing is drawn: there is nothing to draw.
     expect(charts.renderWindowSeries).not.toHaveBeenCalled();
-    expect(charts.renderLockouts).not.toHaveBeenCalled();
-    expect(charts.renderModelBars).not.toHaveBeenCalled();
-    expect(charts.renderMonthBars).not.toHaveBeenCalled();
+    expect(html).not.toContain('class="nm-pin"');
   });
 
   it("states no span for a source with no coverage row at all", () => {
@@ -1486,6 +1502,8 @@ describe("escaping", () => {
     expect(escapeHtml("x\ny")).toBe("x\\ny");
     // U+1F600 is one code point, so one reference.
     expect(escapeHtml("\u{1f600}")).toBe("&#x1f600;");
+    // A lone surrogate names no character, so it becomes U+FFFD.
+    expect(escapeHtml("s\ud800")).toBe("s&#xfffd;");
   });
 
   it("embeds JSON that can't close its script tag and parses back to the same value", () => {
@@ -1508,6 +1526,8 @@ describe("the embedded data and the page script", () => {
     )?.[1];
     expect(JSON.parse(json ?? "{}")).toEqual({
       timeZone: "UTC",
+      // Neither file is under projects/, so no folder needs a name.
+      folders: {},
       files: DATA.files,
       events: DATA.events,
     });
@@ -1541,23 +1561,75 @@ describe("the embedded data and the page script", () => {
     ).toEqual([2, 4, 8]);
   });
 
-  it("lists events as time then file:line, like nilometer explain, and names what it can't find", () => {
+  it("groups events by project and session, most lines first, and names what it can't find (D-113)", () => {
     const nm = pageHelpers(renderHtmlReport(DATA));
     const data = {
       timeZone: "UTC",
-      files: [...DATA.files],
-      events: { ...DATA.events, 30: { file: 9, line: 1, atUtc: null } },
-    };
-    // Line 2 is r1 at 10:00:05, line 8 is h1 at 12:00:00, both in -fixture-html/s1.jsonl.
-    expect(nm.eventLines([2, 8, 30, 99], data, EVENT_LIST_LIMIT)).toEqual({
-      lines: [
-        "2026-09-03 10:00  -fixture-html/s1.jsonl:2",
-        "2026-09-03 12:00  -fixture-html/s1.jsonl:8",
-        "unknown  unknown location",
-        "unknown  raw line 99: not in this file",
+      files: [
+        "projects/-home-example-app/s1.jsonl",
+        "projects/-home-example-app/s2.jsonl",
+        "projects/-home-example-app/s2/subagents/agent-a.jsonl",
+        "projects/-other/s3.jsonl",
+        "statusline.spool.jsonl",
+        "laptop-2026-09.jsonl.gz",
       ],
-      more: 0,
-    });
+      folders: { "-home-example-app": "~/app" },
+      events: {
+        1: { file: 0, line: 4, atUtc: at("10:00:00") },
+        2: { file: 1, line: 7, atUtc: at("10:01:00") },
+        3: { file: 2, line: 9, atUtc: at("10:02:00") },
+        4: { file: 3, line: 1, atUtc: at("10:03:00") },
+        5: { file: 4, line: 5, atUtc: at("10:04:00") },
+        6: { file: 4, line: 6, atUtc: null },
+        7: { file: 5, line: 2, atUtc: at("10:05:00") },
+      },
+    };
+    // The app has 3 lines: 2 of session s2, whose subagent's file counts with it, and 1 of s1.
+    expect(nm.groupEvents([1, 2, 3, 4, 5, 6, 7, 99], data, 200)).toEqual([
+      {
+        name: "~/app",
+        count: 3,
+        parts: [
+          {
+            name: "s2",
+            count: 2,
+            lines: ["2026-09-03 10:01  line 7", "2026-09-03 10:02  subagents/agent-a.jsonl:9"],
+            more: 0,
+          },
+          { name: "s1", count: 1, lines: ["2026-09-03 10:00  line 4"], more: 0 },
+        ],
+      },
+      {
+        name: "Status line readings, statusline.spool.jsonl",
+        count: 2,
+        parts: [
+          { name: "", count: 2, lines: ["2026-09-03 10:04  line 5", "unknown  line 6"], more: 0 },
+        ],
+      },
+      // A folder no repository matched keeps its own name.
+      {
+        name: "-other",
+        count: 1,
+        parts: [{ name: "s3", count: 1, lines: ["2026-09-03 10:03  line 1"], more: 0 }],
+      },
+      {
+        name: "laptop-2026-09.jsonl.gz",
+        count: 1,
+        parts: [
+          {
+            name: "",
+            count: 1,
+            lines: ["2026-09-03 10:05  laptop-2026-09.jsonl.gz:2"],
+            more: 0,
+          },
+        ],
+      },
+      {
+        name: "Unknown location",
+        count: 1,
+        parts: [{ name: "", count: 1, lines: ["unknown  raw line 99: not in this file"], more: 0 }],
+      },
+    ]);
   });
 
   it("names a selection by its label, then its SVG title, then its aria-label", () => {
@@ -1578,12 +1650,51 @@ describe("the embedded data and the page script", () => {
     expect(nm.labelOf(fakeElement({}))).toBe("");
   });
 
-  it("caps the list at 200 events and counts the rest", () => {
+  it("caps each session's list at 200 events, and counts every one", () => {
     const nm = pageHelpers(renderHtmlReport(DATA));
     // 250 IDs with a limit of 200: 200 lines and 50 more.
     const ids = Array.from({ length: 250 }, (_, i) => i + 1000);
-    const listed = nm.eventLines(ids, { timeZone: "UTC", files: [], events: {} }, EVENT_LIST_LIMIT);
-    expect(listed.lines).toHaveLength(200);
-    expect(listed.more).toBe(50);
+    const [group] = nm.groupEvents(
+      ids,
+      { timeZone: "UTC", files: [], folders: {}, events: {} },
+      EVENT_LIST_LIMIT,
+    );
+    expect(group?.count).toBe(250);
+    expect(group?.parts[0]?.lines).toHaveLength(200);
+    expect(group?.parts[0]?.more).toBe(50);
+  });
+
+  it("names a log folder after the repository it belongs to, or by what's left of its path", () => {
+    const html = renderHtmlReport({
+      ...DATA,
+      home: "/home/example",
+      repos: [
+        {
+          repository: "/home/example/my_app",
+          kind: "repo",
+          requests: 1,
+          outputTokens: 1,
+          events: [2],
+        },
+      ],
+      files: [
+        "projects/-home-example-my-app/a.jsonl",
+        "projects/-home-example-my-app--claude-worktrees-x/b.jsonl",
+        "projects/-home-example-my-app-two/c.jsonl",
+        "projects/-srv-elsewhere/d.jsonl",
+        "statusline.spool.jsonl",
+      ],
+    });
+    const data = JSON.parse(
+      /<script type="application\/json" id="nm-data">(.*?)<\/script>/s.exec(html)?.[1] ?? "{}",
+    ) as { folders: Record<string, string> };
+    expect(data.folders).toEqual({
+      "-home-example-my-app": "~/my_app",
+      // A worktree of it.
+      "-home-example-my-app--claude-worktrees-x": "~/my_app",
+      // Could be a neighbour or a subfolder, so it isn't called the repository.
+      "-home-example-my-app-two": "my-app-two",
+      "-srv-elsewhere": "-srv-elsewhere",
+    });
   });
 });

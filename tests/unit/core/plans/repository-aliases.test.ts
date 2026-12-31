@@ -28,6 +28,7 @@ import {
   validateAlias,
 } from "../../../../core/plans/repository-aliases.js";
 import { explain } from "../../../../viewer/explain.js";
+import { escapeHtml } from "../../../../viewer/html-parts.js";
 import { loadHtmlData } from "../../../../viewer/html-data.js";
 import { renderHtmlReport } from "../../../../viewer/html.js";
 import { loadObserved, loadProjected } from "../../../../viewer/queries.js";
@@ -142,7 +143,7 @@ describe("an alias in the repository totals (D-092)", () => {
         .get(),
     ).toEqual({ repository: "/work/new", aliased_from: "/old/name" });
     expect(listAliases(db)).toEqual([
-      { from: "/old/name", to: "/work/new", enteredAt: "2026-10-22T12:00:00.000Z" },
+      { from: "/old/name", to: "/work/new", enteredAt: "2026-10-22T12:00:00.000Z", by: "entered" },
     ]);
   });
 
@@ -152,9 +153,9 @@ describe("an alias in the repository totals (D-092)", () => {
       .prepare("EXPLAIN QUERY PLAN SELECT * FROM obs_usage_by_repo")
       .all()
       .map((row) => String(row["detail"]));
-    // Results are the same either way, so only the plan shows it: without this, every aliased
-    // request rescanned every request, 4 s per read on real data.
-    expect(plan).toContain("MATERIALIZE targets");
+    // Results are the same either way, so only the plan shows it: homes has a row per working
+    // directory. Without it, every aliased request rescanned every request, 4 s per read on real data.
+    expect(plan).toContain("MATERIALIZE homes");
     // Aliased l wherever it is joined: raw_lines rows hold gigabytes, and were read once a request.
     expect(plan.filter((detail) => /^(SCAN|SEARCH) l\b/.test(detail))).toEqual([]);
   });
@@ -197,13 +198,96 @@ describe("an alias in the repository totals (D-092)", () => {
       ["/work/new", "repo", 2, 50],
       ["/other", "repo", 2, 35],
     ]);
-    expect(removeAlias(db, "/old/name").to).toBe("/other");
+    expect(removeAlias(db, "/old/name", clock).to).toBe("/other");
     expect(byRepo(db)).toEqual([
       ["/work/new", "repo", 2, 50],
       ["/old/name", "missing", 1, 30],
       ["/other", "repo", 1, 5],
     ]);
-    expect(() => removeAlias(db, "/old/name")).toThrow(/no alias for \/old\/name/);
+    expect(() => removeAlias(db, "/old/name", clock)).toThrow(/no alias for \/old\/name/);
+  });
+
+  it("covers the old folder's subfolders, but not a longer name or a repository of its own (D-115)", () => {
+    // Every folder is gone. Only /old/name/lib was seen by git, as a repository of its own.
+    const gone = ["/old/name/src", "/old/name/src/deep", "/old/name-two", "/old/name/lib"];
+    const own = ingest({
+      "-work-new/a.jsonl": [at("n1", "/work/new", 40, "10:00")],
+      "-old/b.jsonl": gone.map((cwd, i) => at(`g${String(i)}`, cwd, i + 1, `11:0${String(i)}`)),
+    });
+    resolveRepositories(
+      own,
+      now,
+      (cwd) =>
+        cwd === "/work/new"
+          ? { kind: "repo", repoRoot: cwd }
+          : cwd === "/old/name/lib"
+            ? { kind: "missing", repoRoot: cwd, via: "last_known" }
+            : { kind: "missing", repoRoot: null, via: "none" },
+      (path) => path === "/work/new",
+    );
+    // No request ran in /old/name itself, only below it.
+    setAlias(own, { from: "/old/name", to: "/work/new" }, clock);
+    // 40 + 1 + 2 = 43.
+    expect(byRepo(own)).toEqual([
+      ["/work/new", "repo", 3, 43],
+      ["/old/name/lib", "missing", 1, 4],
+      ["/old/name-two", "missing", 1, 3],
+    ]);
+    // Each keeps its own path, and the page names their log folders by the project they count under.
+    const html = loadHtmlData(own, { timeZone: "UTC", generatedAt: clock() });
+    expect(html.movedFolders).toEqual([
+      { from: "/old/name/src", to: "/work/new" },
+      { from: "/old/name/src/deep", to: "/work/new" },
+    ]);
+    // A subfolder's own alias is the more specific one.
+    setAlias(own, { from: "/old/name/src/deep", to: "/old/name-two" }, clock);
+    expect(byRepo(own)).toEqual([
+      ["/work/new", "repo", 2, 41],
+      ["/old/name-two", "missing", 2, 5],
+      ["/old/name/lib", "missing", 1, 4],
+    ]);
+    own.close();
+  });
+
+  it("leaves a project moved into a folder of its old place where it is (D-115)", () => {
+    const own = ingest({
+      "-a/a.jsonl": [
+        at("m1", "/a", 1, "10:00"),
+        at("m2", "/a/new", 2, "10:01"),
+        at("m3", "/a/new/src", 4, "10:02"),
+      ],
+    });
+    resolveRepositories(own, now, () => ({ kind: "missing", repoRoot: null, via: "none" }));
+    setAlias(own, { from: "/a", to: "/a/new" }, clock);
+    // 1 + 2 = 3 at the new place, whose own subfolder stays as it was.
+    expect(byRepo(own)).toEqual([
+      ["/a/new/src", "missing", 1, 4],
+      ["/a/new", "missing", 2, 3],
+    ]);
+    own.close();
+  });
+
+  it("says in explain and in both reports when ingest made the link, not the user (D-115)", () => {
+    db.exec(`INSERT INTO repository_renames (from_repository, to_repository, first_commit, found_at)
+      VALUES ('/old/name', '/work/new', 'aaa', '2026-10-22T12:00:00Z')`);
+    const group = explain(db, "by-repo").groups.find((g) => g.title.startsWith("/work/new"));
+    expect(group?.events.map((e) => e.description).join("\n")).toContain(
+      "counted here since /old/name had the same first Git commit",
+    );
+    const line = `${LABELS.renamed}: /old/name counts under /work/new`;
+    expect(
+      renderReport({
+        observed: loadObserved(db),
+        projected: loadProjected(db),
+        timeZone: "UTC",
+        lastIngestAt: null,
+        databasePath: "/d/usage.db",
+        home: "/home/example",
+      }),
+    ).toContain(line);
+    expect(renderHtmlReport(loadHtmlData(db, { timeZone: "UTC", generatedAt: clock() }))).toContain(
+      escapeHtml(line),
+    );
   });
 
   it("refuses a path with no recorded request, and a chain of aliases", () => {

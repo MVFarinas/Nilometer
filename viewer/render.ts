@@ -75,6 +75,9 @@ export const LABELS = {
   byModel: "Claude Code tokens by model",
   byRepo: "Claude Code tokens by repository",
   alias: "Alias you entered (nilometer alias)",
+  // D-115: nobody entered this one, so it says what it rests on and how to undo it.
+  renamed:
+    "Joined automatically, same first Git commit (undo with nilometer alias remove <old-path>)",
   // D-102 (G7): machines combined through a synced folder.
   otherMachines: "Other machines (no working directory is sent)",
   byMachine: "Claude Code usage by machine",
@@ -594,10 +597,10 @@ export function renderObserved(observed: ObservedReport, timeZone: string, home 
           row,
         })),
       ),
-      // D-092: each alias the user entered, since it's their link and not something observed.
+      // D-092, D-115: each link, saying whether the user or ingest made it.
       ...observed.repositoryAliases.map(
         (a) =>
-          `  ${LABELS.alias}: ${displayPath(a.from, home)} counts under ${displayPath(a.to, home)}`,
+          `  ${a.by === "entered" ? LABELS.alias : LABELS.renamed}: ${displayPath(a.from, home)} counts under ${displayPath(a.to, home)}`,
       ),
     );
   }

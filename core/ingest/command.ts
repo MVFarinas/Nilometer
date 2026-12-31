@@ -18,6 +18,7 @@ import { resolveRepositories } from "./attribution.js";
 import { ensureDerived } from "./derive.js";
 import { resolveRoots } from "./discover.js";
 import { type IngestSummary, ingestLogs } from "./ingest.js";
+import { type RepositoryRename, linkRenamedRepositories } from "./renames.js";
 
 /** File name of the database inside the data directory. */
 export const DATABASE_FILE = "usage.db";
@@ -88,6 +89,8 @@ export interface IngestCommandOutcome {
   readonly derived: { readonly lines: number; readonly rebuilt: boolean };
   /** Working directories resolved to repositories this run. */
   readonly repositoriesResolved: number;
+  /** Repositories whose folder is gone, joined this run to the one with the same first commit (D-115). */
+  readonly repositoriesRenamed: readonly RepositoryRename[];
   /** Totals over everything stored. */
   readonly totals: StoredTotals;
   /** Data paths this run made owner-only because other accounts could read them (D-043). */
@@ -156,6 +159,7 @@ export function runIngestCommand(options: IngestCommandOptions): IngestCommandOu
     });
     const derived = ensureDerived(db);
     const repositoriesResolved = resolveRepositories(db, options.now);
+    const repositoriesRenamed = linkRenamedRepositories(db, options.now);
     const row = db
       .prepare(
         `SELECT
@@ -178,6 +182,7 @@ export function runIngestCommand(options: IngestCommandOptions): IngestCommandOu
       run,
       derived: { lines: derived.derived, rebuilt: derived.rebuilt },
       repositoriesResolved,
+      repositoriesRenamed,
       totals: { ...row, hookErrors: countHookErrors(dataDir) },
       permissionsTightened,
       machines,

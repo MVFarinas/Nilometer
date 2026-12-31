@@ -10,9 +10,8 @@
  *
  * Who implements what (step G1):
  * - `viewer/html-data.ts` exports `loadHtmlData`, typed {@link LoadHtmlData}.
- * - `viewer/html-charts.ts` exports `renderCoverage`, `renderGauge`, `renderWindowSeries`,
- *   `renderLockouts`, `renderModelBars`, and `renderMonthBars`, each typed {@link RenderChart}.
- *   Step G2.1 (D-084) adds `renderRepoBars` and `renderBurnRate`, and the page's tabs.
+ * - `viewer/html-charts.ts` exports `renderWindowSeries`, typed {@link RenderChart}; the tabs have
+ *   modules of their own since D-111.
  * - `viewer/html.ts` exports `renderHtmlReport`, typed {@link RenderHtmlReport}.
  * - `viewer/save.ts` gains an optional `html` argument and `SavedReport.htmlPath` (G1.4).
  *
@@ -20,6 +19,7 @@
  * Conversion to the display zone happens only when drawing, as the text report does.
  */
 import type { Db } from "../core/db/database.js";
+import type { AliasOrigin } from "../core/plans/repository-aliases.js";
 import type { ObservedReport } from "./queries.js";
 
 /** Raw line IDs (`raw_lines.id`) of the events behind one drawn element, in canonical order. */
@@ -162,6 +162,8 @@ export interface LockoutBar {
   readonly resetAfterCoverage: boolean;
   /** The hits merged into the interval. */
   readonly events: EventRef;
+  /** Which limit it was: weekly when any of its hits is (D-115); unknown when none names one. */
+  readonly limit: "seven_day" | "five_hour" | "unknown";
   /** The first Claude Code request after the reset, behind `resetToNextRequestSeconds`; empty when none. */
   readonly nextRequestEvents: EventRef;
   /** The plan period its first hit falls in (D-075); undefined while no plan has been entered. */
@@ -347,6 +349,11 @@ export interface BurnWindow {
   readonly projectedLimitAtUtc: string | null;
   /** True when that projected time falls before the window's reset. */
   readonly limitBeforeReset: boolean;
+  /**
+   * The level the projection reaches at the reset, unrounded (D-121); null when it reaches the limit
+   * first, or when there's no rate.
+   */
+  readonly projectedAtReset: number | null;
   /** The status line span `proj_burn_rate` reports (principle 5). */
   readonly span: Span;
   /** The reading the projection starts from, as `nilometer explain burn-rate` lists it. */
@@ -405,8 +412,161 @@ export interface EventDetail {
   readonly atUtc: string | null;
 }
 
+/** One of the Overview's date ranges (D-111). */
+export type OverviewRangeKey = "4" | "8" | "all";
+
+/** One weekly window as the Overview draws it: a notch on the column and a basin of its own (D-111). */
+export interface OverviewWeek {
+  /** When the window began: its reset minus seven days. */
+  readonly startUtc: string;
+  /** The window's reset, its identity (D-024). */
+  readonly resetAtUtc: string;
+  /** True for the open window: the current week. */
+  readonly open: boolean;
+  /** Last observed `used_percentage`, a lower bound (D-024); may exceed 100 (D-068). */
+  readonly last: number | null;
+  /** When that reading was observed; null when none. */
+  readonly lastAtUtc: string | null;
+  /** Whether a reading reached 100% or a weekly limit hit was recorded in it. */
+  readonly reachedLimit: boolean;
+  /** The first of those, a reading or a hit; null when not reached, or when only an undated hit says so. */
+  readonly reachedAtUtc: string | null;
+  /** Seconds from then to the reset; null with `reachedAtUtc`. */
+  readonly reachedBeforeResetSeconds: number | null;
+  /** Lockouts whose first hit falls in it. */
+  readonly lockouts: number;
+  /** Of those, the ones with a weekly limit hit (D-115). */
+  readonly weeklyLockouts: number;
+  /** Of those, the ones that hit only the 5-hour limit. */
+  readonly fiveHourLockouts: number;
+  /** The reading behind `last`. */
+  readonly lastEvents: EventRef;
+  /** The peak reading, the weekly limit hits and the first of them, behind `reachedLimit`. */
+  readonly limitEvents: EventRef;
+  /** The hits behind `lockouts`. */
+  readonly lockoutEvents: EventRef;
+}
+
+/**
+ * Where the earlier weeks stood at one point of the week (D-111): observed, since each value is
+ * a quartile of readings that were recorded, never a value for the current week.
+ */
+export interface UsualPoint {
+  /** Seconds since the weekly window began. */
+  readonly elapsedSeconds: number;
+  /** Earlier weeks with a reading by this point. */
+  readonly weeks: number;
+  /** First quartile of those weeks' last readings. */
+  readonly low: number;
+  /** Their median. */
+  readonly middle: number;
+  /** Third quartile. */
+  readonly high: number;
+}
+
+/** The earlier weeks at the point of the current week's last reading, with the readings behind it. */
+export interface UsualNow extends UsualPoint {
+  /** One reading per week: the first at the level that week had reached by then. */
+  readonly events: EventRef;
+}
+
+/** The mean of a range's earlier weeks' last readings (D-112): observed, a lower bound like each. */
+export interface WeekAverage {
+  /** Percent, unrounded. */
+  readonly used: number;
+  /** Weeks in it: closed, and not replaced by a new window before their reset. */
+  readonly weeks: number;
+  /** The last reading of each. */
+  readonly events: EventRef;
+}
+
+/** Everything the Overview draws for one date range (D-111). */
+export interface OverviewRange {
+  /** Which range. */
+  readonly key: OverviewRangeKey;
+  /** The range's weekly windows with a counted reading, oldest first; the open one last. */
+  readonly weeks: readonly OverviewWeek[];
+  /** What their readings cover. */
+  readonly weeksSpan: Span;
+  /** Their average level at the end; null when no earlier week ran to its reset. */
+  readonly average: WeekAverage | null;
+  /** The earlier weeks through the week, one entry per step that has any. */
+  readonly usual: readonly UsualPoint[];
+  /** The same at the current week's last reading; null with no open window or no earlier week by then. */
+  readonly usualNow: UsualNow | null;
+  /** Lockouts whose first hit is in the range. */
+  readonly lockouts: number;
+  /** Their elapsed lockout time in seconds, unrounded. */
+  readonly lockoutSeconds: number;
+  /** The hits behind them. */
+  readonly lockoutEvents: EventRef;
+  /** Output tokens by model in the range, largest first. */
+  readonly models: readonly ModelBar[];
+  /** Output tokens by repository in the range, largest first. */
+  readonly repos: readonly RepoBar[];
+  /** Everything those two lists count, counted on its own (D-120). */
+  readonly usage: { readonly requests: number; readonly outputTokens: number };
+  /** The same requests by machine, this one first; empty unless machines are combined. */
+  readonly machines: readonly Pick<
+    MachineBar,
+    "label" | "isThisMachine" | "requests" | "outputTokens" | "events"
+  >[];
+  /** The same split by the limit that caused them (D-119); a limit with none is left out. */
+  readonly lockoutLimits: readonly {
+    readonly limit: LockoutBar["limit"];
+    readonly lockouts: number;
+    readonly seconds: number;
+    readonly events: EventRef;
+  }[];
+  /** Which of the page's lockouts they are, as places in its list, in time order. */
+  readonly lockoutBars: readonly number[];
+  /** The longest of them, the same way; null for none. */
+  readonly longestLockout: number | null;
+  /** What the session logs cover of the range. */
+  readonly logsSpan: Span;
+}
+
+/** One 5-hour window's place among the weeks (D-114); its numbers are its {@link GaugeWindow}'s. */
+export interface FiveHourWindow {
+  /** Its reset, the identity it shares with its {@link GaugeWindow}. */
+  readonly resetAtUtc: string;
+  /** Five hours earlier. */
+  readonly startUtc: string;
+  /**
+   * The reset of the weekly window its first reading falls in; null when no weekly window with a
+   * reading holds that time. A week replaced before its reset holds only what came before that.
+   */
+  readonly weekResetAtUtc: string | null;
+  /** True when a reading was at 100% or a limit hit was recorded in it. */
+  readonly reachedLimit: boolean;
+}
+
+/** One date range's 5-hour windows, counted (D-114). */
+export interface FiveHourRange {
+  /** The range, one of the Overview's. */
+  readonly key: OverviewRangeKey;
+  /** 5-hour windows in the range's weeks; for `all`, every one recorded. */
+  readonly windows: number;
+  /** Of those, how many reached the limit. */
+  readonly reached: number;
+  /** Each window's highest reading, and the limit hits in it. */
+  readonly events: EventRef;
+}
+
+/** The 5-hour windows, placed and counted for the Usage windows tab (D-114). */
+export interface FiveHours {
+  /** Every one with a counted reading, oldest reset first. */
+  readonly windows: readonly FiveHourWindow[];
+  /** One entry per range, shortest first. */
+  readonly ranges: readonly FiveHourRange[];
+}
+
 /** Everything the HTML report draws, loaded once from the database. */
 export interface HtmlReportData {
+  /** The Overview's ranges, shortest first (D-111). */
+  readonly overview: readonly OverviewRange[];
+  /** The 5-hour windows by week and by range (D-114). */
+  readonly fiveHours: FiveHours;
   /** IANA zone every time is drawn in (D-007). */
   readonly timeZone: string;
   /** When the last ingest finished; null when never. */
@@ -433,8 +593,14 @@ export interface HtmlReportData {
   readonly repos: readonly RepoBar[];
   /** The home directory repository paths are shortened against (`~`), as the text report does; "" for none. */
   readonly home: string;
-  /** The aliases the user entered, by old path (D-092); listed under the repository chart. */
-  readonly repositoryAliases: readonly { readonly from: string; readonly to: string }[];
+  /** The aliases in effect, by old path (D-092, D-115); listed under the repository chart. */
+  readonly repositoryAliases: readonly {
+    readonly from: string;
+    readonly to: string;
+    readonly by: AliasOrigin;
+  }[];
+  /** Each path whose requests an alias moved, and where they count, to name log folders by (D-115). */
+  readonly movedFolders: readonly { readonly from: string; readonly to: string }[];
   /** The hook file the status line names when it doesn't exist (D-081); null otherwise. */
   readonly missingHookPath: string | null;
   /** Whether this machine has joined a folder (D-101); only then are machines shown. */
@@ -490,24 +656,6 @@ export interface ChartOptions {
   readonly timeZone: string;
   /** The SVG `viewBox` width; the page scales it to its container. */
   readonly width: number;
-  /** True for an Overview thumbnail: rows stay compact and value labels are left out. */
-  readonly compact?: boolean;
-}
-
-/** What the repository chart draws: the bars, and the home directory their labels shorten against. */
-export interface RepoChartInput {
-  /** Repositories by output tokens, largest first. */
-  readonly bars: readonly RepoBar[];
-  /** The home directory, as {@link HtmlReportData.home}. */
-  readonly home: string;
-}
-
-/** What one burn-rate chart draws: the projection, and the observed readings it starts from. */
-export interface BurnChartInput {
-  /** The open window's projection. */
-  readonly burn: BurnWindow;
-  /** The window's counted readings, drawn as observed; undefined when the data has none for it. */
-  readonly series: WindowSeries | undefined;
 }
 
 /**

@@ -1954,3 +1954,148 @@ Most entries below come from studying five existing Claude usage tools (2026-09-
   - **The file is still written to a temporary name and renamed,** so a reader never sees half of one. A provider that uploads whole files still uploads the month's; only the work on this machine shrinks.
 - **Proof:** the released 0.3.0 and 0.4.0 each read a real folder with a three-member file and stored all 667,435 lines, none missing and none extra.
 - **Consequence:** the ingest output's "lines written" now counts the lines added, not the month's.
+
+## D-111: The Overview is one large picture with three views and a date range (2026-12-30)
+
+- **Status:** accepted 2026-12-30, from 17 mockups. Step M27. Refines [D-084](decisions.md): the tabs stay, and the Overview's four cards are replaced.
+- **Context:** the Overview repeated small copies of the other tabs' charts, with no way to choose a period and nothing to say whether this week was unlike the others.
+- **Options:**
+  - (a) Keep the cards and restyle them. Rejected: four small charts still leave no single thing to read first.
+  - (b) One picture holding everything. Rejected: the level now, the week so far and past weeks need different axes.
+  - (c) **One large picture at a time, chosen with three buttons:** Now (a measuring column, with a line where each earlier week ended), This week (the week's line over the range earlier weeks were in), Past weeks (one basin per week). Lockouts, models and repositories follow below. Chosen.
+- **Decision:**
+  - **Date ranges are 4 weeks, 8 weeks and All,** opening on 8, and end with the current weekly window. With none open, the last reset is carried forward by whole weeks. A window belongs to a range when its middle does. The range covers the Overview only.
+  - **The usual week is observed, not projected.** At every 3 hours it takes each earlier week's last reading so far and shows the middle and the middle half. A week with no reading by then isn't counted there, stale readings are left out (D-089), and nothing is drawn from fewer than 3 weeks.
+  - **A replaced window** (a new one opened before its reset) counts in the usual week only until then, and stays in Past weeks as its own basin. Real data has some.
+  - **A lockout is counted in one window,** that of its first hit, and in the earlier reset where two overlap, as limit hits are (D-023).
+  - **A week without readings is drawn hatched,** never as an empty one.
+  - **No projection on the Overview,** as in D-084. The mockup's API list price box was left out; it stays on its own tab.
+  - **The queries are in the loader, with no migration,** so 0.4.1 still opens the database.
+  - **Animations** are CSS only, run once, never count a number up, and are off for reduced motion and print.
+- **Consequences:**
+  - The highest weekly peak, the limit hit count, the lines per plan and the "resumed" count are no longer on the Overview. They stay on their tabs.
+  - Without JavaScript, the three views of the 8-week range follow one another.
+
+## D-112: The Overview answers in words, and keeps its log lines folded (2026-12-30)
+
+- **Status:** accepted 2026-12-30, from the first day of use. Step M28. Refines [D-111](decisions.md).
+- **Context:** the water in Now looked like a default, since nothing on it changed with the date range. Selecting the line or the number listed up to 167 `file:line` rows, which told the reader nothing. The page opened with three lines of particulars.
+- **The average week:** the mean of the last readings of the range's earlier weeks, drawn as a second, lighter level. When the range changes only it moves; the water stays this week's level.
+  - **Which weeks:** those that ran to their reset. A window replaced early was cut short, so it would pull the average down. At least two, since one week's own line already shows it.
+  - **Rejected: making the water itself the average.** The page's largest number and its picture would then say different things.
+- **Tracing (principle 4) stays, folded away.** Options:
+  - (a) Remove the lists from the Overview. Rejected: a number that can't be traced to its events breaks principle 4.
+  - (b) **One closed "Sources" per section,** naming each of its numbers, each opening its lines. The exact span and zone (principle 5) are in it too, with the days always in view. Chosen.
+  - **Only a week answers a click in the picture,** with a sentence saying what it was, and its lines folded below.
+- **Less text:** the header is the title and the last ingest with its zone's short name. The privacy note, the zone's full name and the time produced are in a footer. "Where the numbers come from" is closed until opened.
+- **Consequences:**
+  - Averages and medians on the Overview are written whole.
+  - A zone's short name comes from the time zone data of the Node version that builds the page, as its clock times do.
+  - The other tabs keep their lists as they were.
+
+## D-113: One water level, and sources grouped by project and session (2026-12-30)
+
+- **Status:** accepted 2026-12-30, from the second look at the page. Step M29. Refines [D-112](decisions.md).
+- **One water level.** D-112's second level read as two answers. The water is now the average week, so it moves with the date range, and this week is a tag on the column. This is the option D-112 rejected because the page's main number and its picture would differ; the average now stands beside this week's number, at the same size. Until two earlier weeks exist, the water is this week.
+- **Sources are grouped,** on every tab: by project, then session, most lines first, each closed until opened.
+  - **Rejected: by repository from the database.** One log file can hold work in several repositories, and the list shows where a line is, which is the file.
+  - **A project's name** is the known repository whose path gives its folder's name. Claude Code writes every other character as a hyphen, which can't be undone, so a folder that matches none keeps its own name.
+  - A session's subagents write files of their own, and count with it.
+- **A list can be closed:** by selecting the same thing again, by its Hide button, or by closing the disclosure it was opened from.
+- **The privacy policy is a pop-up** behind a footer button, using the browser's own popover, so it needs no script. It also holds the zone and the time produced. **It no longer says that no data leaves the computer when machines are combined** (D-103): that was untrue there.
+- **"Where the numbers come from" is gone,** with its chart. Each section states its own span, and why usage starts later than tokens is behind the "i" in Past weeks.
+- **Elapsed lockout time is a square tile** beside the token lists.
+
+## D-114: Usage windows as beads on a string per week (2026-12-30)
+
+- **Status:** accepted 2026-12-30, from the approved mockups (option L). Step M30. Replaces the gauge of [D-070](decisions.md) and [D-090](decisions.md), and extends [D-111](decisions.md)'s date ranges to a second tab.
+- **Context:** the gauge drew every window as a column on one axis. With more than 200 windows each column was a sliver, and nothing said which week or day it was in. The page should also feel closer to a usual dashboard, while keeping a graphic of its own.
+- **The picture:** one row per weekly window, newest first, one bead per 5-hour window, filled to its highest reading. The week's last reading is at the row's end.
+  - **A bead stands where its window ran.** The mockup spaced beads evenly within a day. True places show the time of day, the gaps, and what is left of the week. **Beads that would overlap are moved apart,** by the least that keeps both visible.
+  - **Day names repeat where weeks start on another day.** Rejected: one row of names, which would be wrong for some rows.
+- **A window's week is the one its first reading falls in.** Its start would put a window that began minutes before the week in the wrong one. A week replaced before its reset holds only what came before that, and its string stops at its last reading.
+- **A window in no recorded week** has a row of its own under All, and is counted only there.
+- **Three figures** stand over the picture, as on a usual dashboard: the open 5-hour window, this week, and how many 5-hour windows reached the limit in the range.
+- **One date range for the page.** Choosing it on one tab changes the other. The strings are drawn once and shown or hidden, since a copy per range would triple the page's beads.
+- **Selecting a bead or a week** says what it was, and opens its readings over time. Both close together.
+- **What moved:** the counts of readings and hits that no bead shows were lines under the chart. They are in the Sources of All, the range they describe, and still in the text report. The table still lists every window.
+
+## D-115: Renamed repositories are joined, and the two limits are told apart (2026-12-30)
+
+- **Status:** accepted 2026-12-30, from use. Step M31. Extends [D-092](decisions.md), and refines [D-111](decisions.md) and [D-113](decisions.md).
+- **Context:** a renamed project showed as two repositories, and its old folder, gone before it was first read, as a row per subfolder. An alias matched one exact path, so it would have taken 27 of them. On Past weeks, a red week and a red dot both said "limit" without saying which.
+- **An alias covers the old folder's subfolders.** A subfolder Git identified as a repository of its own keeps its own row. The most specific alias wins.
+- **A rename is found by the repository's first commit.** It stays the same through a rename, a move or a new clone. Ingest saves each repository's once, while its folder exists. When the folder is gone and exactly one existing repository has the same one, the two are joined.
+  - **It isn't the guess D-092 rejected.** That was matching folder names. This is a recorded fact about both folders.
+  - **What it can get wrong:** a deleted fork or a copy made from a template with its history joins the one copy left. So every automatic join is named where it counts and in the ingest output, with the command that undoes it. An undone one is never made again.
+  - **With two copies left** nothing says which one it became, so nothing is joined. **A shallow clone** is skipped: its oldest commit is only where the copy was cut.
+  - **A folder that returns** drops its join, as with a drive that was unplugged.
+  - **The user's own alias comes first,** and is never replaced.
+  - **Rejected: joining folders one session ran in.** A session often visits several projects, and on real data this joined many unrelated ones.
+  - **It can't help with a folder deleted before this version** read its first commit. That needs an alias.
+- **Automatic joins have a table of their own,** so what ingest found is never mixed with what the user entered.
+- **Past weeks names the weekly limit.** Each red week says when it was reached and how long that was before the reset, from its first reading at 100% or its first weekly limit hit, whichever is earlier. Lockouts are marked by limit, in shape as well as color. One with hits on both limits counts as weekly.
+- **On Now, the average's number is in the water it describes,** and this week's is only the headline. D-113 had the average beside the headline and a tag on the column repeating it. A phone has no room beside the column, so there the average is under the picture.
+
+## D-116: Lapis and sand, one blue scale for weeks, and weeks known to start at zero (2026-12-30)
+
+- **Status:** accepted 2026-12-30, from use. Step M32. Refines [D-111](decisions.md) and [D-115](decisions.md).
+- **The usual range had a gap at the start of the week.** One of three earlier weeks had no reading until its second day, so for that time only two weeks counted, and the range needs three.
+  - **A week first read at 0% now counts from its start.** Use only rises within a window ([D-089](decisions.md)), so nothing had been used before that reading. This is what the reading says, not a guess.
+  - **A week first read any higher still counts only from that reading.** Nothing says how it got there. Rejected: a line from zero up to it, and a range drawn from two weeks.
+- **Palette:** lapis blue, papyrus, sand and gold, after the Egyptian theme of the name. Checked by script for contrast and for color blindness, in light and dark. Terracotta was tried for limits and rejected: too close to gold. Garnet passes.
+- **Past weeks:** a week's blue is darker the more was used, and no week is red. The number, and the square under it, already say that the limit was reached. The weekly lockout's square is the blue of a full week.
+- **Keys name only what the picture doesn't:** the two lockouts, and weeks without readings. The key under Now is gone, since the water names itself.
+- **The page is up to 1,440 pixels wide,** from 1,040.
+
+## D-117: One summary card, and an Overview that fits one screen (2026-12-30)
+
+- **Status:** accepted 2026-12-30, from use and from a video of a dashboard redesign. Step M33. Replaces the square lockout tile of [D-113](decisions.md) and the large headline of each view ([D-111](decisions.md)).
+- **One card holds the range's four numbers:** used this week, the average week, weeks at the limit, and elapsed lockout time. It stays in place whichever view is chosen. Each number was a view's own headline before, so seeing all four took three clicks.
+- **Its label states both spans when they differ.** Session logs go back further than status line readings, so "All" covers more time for lockouts than for weeks.
+- **The average is also written in the water,** smaller, as each line in the column carries its own number. This week's isn't repeated there ([D-115](decisions.md)).
+- **The graphics are shorter, and the token lists stand beside them,** three bars each, with a button that counts the rest. Aimed at a window 820 pixels tall. Rejected: scaling the graphics to the window, which would move every label the page places by hand.
+- **No log means no lockout time,** not 0.
+- **The page is called Nilometer.** "Claude subscription usage" stands beside the name; the text report keeps it as its title.
+
+## D-118: Every menu is the same pill (2026-12-30)
+
+- **Status:** accepted 2026-12-30. Step M34. Changes how [D-084](decisions.md)'s tabs and [D-111](decisions.md)'s buttons look, not what they do.
+- **The chosen item is a dark pill everywhere:** tabs, views and date ranges, from one shared style rule. There were three styles before: underlined tabs, blue pills and a dark switch.
+- **Views and date ranges sit on a sand strip; tabs don't.** The strip marks a choice within the page, apart from moving between tabs.
+- **The projected tabs keep their dashed gold line and label,** which set them apart whether or not one is chosen. Their dashed underline went with the others.
+
+## D-119: Lockouts on a timeline, and charts a phone can read (2026-12-30)
+
+- **Status:** accepted 2026-12-30, from the mockups. Step M35. Replaces the lockout duration bars of [D-070](decisions.md) and [D-075](decisions.md)'s lanes, and extends the date range of [D-111](decisions.md) to the Interruptions tab.
+- **One pin per lockout, at its first limit hit,** with its length as the label. The bars compared lengths but didn't show when lockouts happened or how they gathered.
+  - **Heights mean nothing,** and the "i" says so: they keep each label off the other pins' lines. Rejected: the mockup's three fixed heights, where labels ran together with real data.
+  - **In a crowd of more than eight, the shortest lose their label,** never their pin. Every lockout is in the table.
+- **A strip under the pins shows each lockout at its true length** over the weekly window's level, drawn only where it was read. One too short to see is a thin line, and the "i" says that too.
+- **The marks are Past weeks' own:** a square for a weekly lockout, a circle for a 5-hour one.
+- **Four numbers lead,** for the chosen range: elapsed lockout time, weekly and 5-hour lockouts, and the longest one. A lockout belongs to the range its first hit is in, as on the Overview.
+- **Everything recorded stays below,** whatever the range, with the hit counts, the plan periods and every lockout. The table now names each lockout's limit. A session resumed by Claude Code is told in the pin's text and the table instead of by a ring.
+- **On a phone, model and repository bars are drawn at the phone's width,** with each name above its bar. The other charts keep their size and scroll sideways. Before, all of them shrank until the text couldn't be read. Rejected: drawing every chart twice, which would double the page's largest charts.
+
+## D-120: Models, repositories and machines share one tab, drawn as a river delta (2026-12-30)
+
+- **Status:** accepted 2026-12-30. Step M36. Replaces three tabs of [D-084](decisions.md) and [D-102](decisions.md), and the bar charts [D-119](decisions.md) had drawn a second time for phones.
+- **One tab, "Where it went",** with the date buttons the other tabs have. The three old tabs counted the same requests three ways, and ignored the date range.
+- **The picture is a delta:** each model flows in from the left, they join into one river, and it splits into a branch for each repository. A stream's width is its part of the range's output tokens.
+  - **It doesn't link a model to a repository,** and the "i" says so. Both sides are separate counts of the same requests. Rejected: ribbons from each model to each repository, which cross too much to follow.
+  - **Five models and eight repositories have a name;** the rest share one stream. The tables list every one.
+  - **A pale branch** is a folder that's gone. Repositories go by their folder's name, or the whole path where two share one.
+- **Machines are a short list under it,** only when they're combined, rather than a third side of the river. A request from another machine has no repository here, so those would have been one branch twice.
+- **The totals are counted on their own,** not added up from the lists, so a test can check that models, repositories and machines each add up to them.
+- **A share too small for a decimal reads "under 0.1%",** never 0%.
+- **The largest model's and repository's requests are listed in the river, not again in the card's Sources.** The second copies made the page 2.5 MB larger.
+
+## D-121: The projected tabs get the page's new look, in gold (2026-12-30)
+
+- **Status:** accepted 2026-12-30. Step M37. Replaces the charts of [D-084](decisions.md)'s Burn rate tab and of [D-070](decisions.md)'s price section. What is projected, and how, is unchanged ([D-026](decisions.md), [D-027](decisions.md)).
+- **Gold means projected, blue means observed.** On Burn rate, the water is blue as far as it was read and continues as pale gold under a dotted line. D-084 had made the projection gray because gold beside a red limit line was hard to tell apart; the limit line is now gray, so gold is free. Every card is also tagged "Projected", so color is never the only sign.
+- **The line starts at the last reading,** not at the window's start. It's the same line, drawn only where nothing has been read yet.
+- **The first number is what the projection comes down to:** when the limit is projected, or, when it isn't projected before the reset, the level projected at the reset. A limit time after the reset says little, as the window has started again by then. It's still in the table and in the text report's sentence behind each label.
+- **API list price is an obelisk for each month,** its tip at the amount, with the plan price entered as a dashed line. Both amounts are labeled and never subtracted (principle 3). Rejected: a dollar axis, since each obelisk carries its own number; and a total over all months, which would invite comparing it with the plan.
+- **The premise, the scope and "not a bill" stay in sight** once on each tab, and behind the "i" on the tables below.
+- **No date buttons here.** Burn rate is about the windows open now, and prices are by calendar month.

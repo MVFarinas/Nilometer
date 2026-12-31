@@ -8,6 +8,7 @@
  * same `_events` views the metrics are built on; this module only lists and adds them.
  */
 import type { Db } from "../core/db/database.js";
+import type { AliasOrigin } from "../core/plans/repository-aliases.js";
 import { type ValueKind, formatInstant, formatNumber, printable } from "./format.js";
 import type { MachineRow, PlanPeriodRow } from "./queries.js";
 import {
@@ -190,6 +191,8 @@ interface UsageRow extends Located {
   readonly cache_write_unsplit_tokens: number | null;
   /** The repository an alias moved the request from (D-092); absent or null when none. */
   readonly aliased_from?: string | null;
+  /** Who made that link (D-115). */
+  readonly aliased_by?: AliasOrigin | null;
 }
 
 /**
@@ -218,7 +221,9 @@ function tokenGroup(
       description: `request ${row.dedup_key ?? "without an ID"} | ${row.model}${
         row.aliased_from === undefined || row.aliased_from === null
           ? ""
-          : ` | counted here by the alias from ${row.aliased_from}`
+          : row.aliased_by === "first_commit"
+            ? ` | counted here since ${row.aliased_from} had the same first Git commit`
+            : ` | counted here by the alias from ${row.aliased_from}`
       }`,
       location: formatLocation(row),
       contributions: [

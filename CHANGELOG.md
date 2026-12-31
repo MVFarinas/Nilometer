@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.0 (2026-12-30)
+
+- **The report page is redesigned.** Every tab leads with its main numbers and one large picture, in a new palette that is checked for contrast and color blindness in light and dark. Observed and projected numbers stay apart, as before.
+  - **Overview:** the current week, the usual week or your past weeks, over the last 4 weeks, 8 weeks or everything recorded. The other observed tabs share that date range.
+  - **Usage windows:** a row for each week, with a bead for each 5-hour window, filled to its highest reading.
+  - **Interruptions:** lockouts on a timeline, with the weekly limit told apart from the 5-hour one.
+  - **Where it went:** models, repositories and machines in one tab, replacing three.
+  - **Burn rate and API list price:** the observed readings continued by the projection, and each month beside the plan price you entered.
+- **Every number says what it is when you select it,** with its log lines grouped by project and session, and every list can be closed again. The page also fits a phone.
+- **A renamed or moved Git repository is counted as one,** found by its first commit once the old folder is gone. Each join is named in the report and in the `ingest` output, with the command that undoes it. A repository whose folder was already gone before this version still needs `nilometer alias set`.
+- **An alias covers the old folder's subfolders,** so a renamed project needs one alias instead of one for each folder.
+- **After updating, older versions can't open the database.** It is brought up to date the first time you run this version. Machines that share a synced folder can update at different times.
+
 ## 0.4.1 (2026-12-28)
 
 - **The report and page are built faster,** 2.5 to 6 times on a large database: a report with its page went from 36 s to under 9 s the first time, and from 23 s to about 6 s after that. No number changed.

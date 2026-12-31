@@ -16,7 +16,9 @@ import { describe, expect, it } from "vitest";
 
 import type { HtmlReportData } from "../../viewer/html-contract.js";
 import { HTML_LABELS, renderHtmlReport } from "../../viewer/html.js";
+import { OVERVIEW_LABELS } from "../../viewer/html-overview.js";
 import { LABELS } from "../../viewer/render.js";
+import { overviewRanges, overviewWeek } from "../unit/viewer/overview-fixture.js";
 import { bannedPhrases, findBanned } from "./banned-phrases.js";
 
 /**
@@ -26,6 +28,88 @@ import { bannedPhrases, findBanned } from "./banned-phrases.js";
  */
 const at = (time: string): string => `2026-09-03T${time}.000Z`;
 
+/** The current week for the overview, the weekly window at 16%. */
+const CURRENT = overviewWeek("2026-09-03T00:00:00.000Z", 16, {
+  open: true,
+  lastAtUtc: at("13:05:10"),
+});
+
+/**
+ * One earlier week per count, back from the current one.
+ * @param count - How many.
+ * @param skip - Weeks left out between them and the current one, drawn as missing.
+ * @returns The weeks, oldest first; the oldest reached the limit and had more lockouts than dots.
+ */
+const earlier = (count: number, skip: number): ReturnType<typeof overviewWeek>[] =>
+  Array.from({ length: count }, (_, i) =>
+    overviewWeek(
+      new Date(
+        Date.parse("2026-09-03T00:00:00Z") - (count - i + skip) * 7 * 86_400_000,
+      ).toISOString(),
+      i === 0 ? 100 : 40 + i,
+      i === 0
+        ? {
+            reachedLimit: true,
+            reachedAtUtc: "2026-08-30T00:00:00.000Z",
+            reachedBeforeResetSeconds: 90_000,
+            lockouts: 6,
+            weeklyLockouts: 1,
+            fiveHourLockouts: 4,
+            lockoutEvents: [8],
+          }
+        : { lockouts: 1, reachedLimit: i === 1 },
+    ),
+  );
+
+/**
+ * The overview in three states, one per range, so guard (a) reads every line it can print: a usual
+ * range with missing weeks and more marks than the column holds; too few weeks for one; and no open
+ * weekly window.
+ */
+const OVERVIEW = overviewRanges(
+  {
+    weeksSpan: { from: at("10:00:05"), to: at("13:05:10") },
+    logsSpan: { from: at("10:00:00"), to: at("13:05:10") },
+    lockouts: 1,
+    lockoutSeconds: 3600,
+    lockoutEvents: [8],
+    lockoutLimits: [{ limit: "unknown", lockouts: 1, seconds: 3600, events: [8] }],
+    lockoutBars: [0],
+    longestLockout: 0,
+    usage: { requests: 12, outputTokens: 60 },
+    repos: [
+      { repository: "/home/example/a", kind: "repo", requests: 6, outputTokens: 40, events: [4] },
+      { repository: null, kind: "unresolved", requests: 5, outputTokens: 20, events: [2] },
+      { repository: "/home/example/b", kind: "missing", requests: 1, outputTokens: 0, events: [6] },
+    ],
+    machines: [
+      { label: "laptop", isThisMachine: true, requests: 11, outputTokens: 50, events: [4] },
+      { label: "desktop", isThisMachine: false, requests: 1, outputTokens: 10, events: [2] },
+    ],
+    models: Array.from({ length: 6 }, (_, i) => ({
+      model: `claude-opus-${String(i)}`,
+      requests: 1,
+      outputTokens: 10 - i,
+      events: [4],
+    })),
+  },
+  {
+    "4": {
+      weeks: [...earlier(25, 1), CURRENT],
+      usual: [
+        { elapsedSeconds: 10_800, weeks: 5, low: 2, middle: 4, high: 6 },
+        { elapsedSeconds: 604_800, weeks: 5, low: 50, middle: 60, high: 70 },
+      ],
+      usualNow: { elapsedSeconds: 47_110, weeks: 5, low: 5, middle: 9, high: 12, events: [11, 12] },
+    },
+    "8": {
+      weeks: [...earlier(1, 0), CURRENT],
+      usualNow: { elapsedSeconds: 47_110, weeks: 1, low: 5, middle: 5, high: 5, events: [11] },
+    },
+    all: { weeks: earlier(3, 2), average: { used: 55, weeks: 3, events: [14] } },
+  },
+);
+
 /**
  * Full synthetic report: a window reading 103% with a hit, a lockout, two models, a month. Every
  * conditional line has something to say, so its wording is guarded too: hit 9 has an unknown
@@ -33,6 +117,24 @@ const at = (time: string): string => `2026-09-03T${time}.000Z`;
  * reading 15 came after its window's reset.
  */
 const FULL: HtmlReportData = {
+  overview: OVERVIEW,
+  // A window at the limit in no recorded week, so that row's words are guarded too (D-114).
+  fiveHours: {
+    windows: [
+      {
+        startUtc: at("08:00:00"),
+        resetAtUtc: at("13:00:00"),
+        weekResetAtUtc: null,
+        reachedLimit: true,
+      },
+    ],
+    ranges: (["4", "8", "all"] as const).map((key) => ({
+      key,
+      windows: key === "all" ? 1 : 0,
+      reached: key === "all" ? 1 : 0,
+      events: key === "all" ? [8, 13] : [],
+    })),
+  },
   timeZone: "UTC",
   lastIngestAt: at("13:10:00"),
   generatedAtUtc: at("14:00:00"),
@@ -97,6 +199,7 @@ const FULL: HtmlReportData = {
   lockouts: [
     {
       lockedFromUtc: at("12:00:00"),
+      limit: "five_hour",
       lockedUntilUtc: at("13:00:00"),
       seconds: 3600,
       hits: 1,
@@ -315,7 +418,11 @@ const FULL: HtmlReportData = {
     },
   ],
   // An alias, so the line naming it is guarded too (D-092).
-  repositoryAliases: [{ from: "/home/example/old-name", to: "/home/example/alpha" }],
+  repositoryAliases: [
+    { from: "/home/example/old-name", to: "/home/example/alpha", by: "entered" },
+    { from: "/home/example/older", to: "/home/example/alpha", by: "first_commit" },
+  ],
+  movedFolders: [{ from: "/home/example/old-name", to: "/home/example/alpha" }],
   // Every sentence describeBurnRate can produce: limit before the reset, after it, already
   // reached, and with no projected time.
   burn: [
@@ -329,6 +436,7 @@ const FULL: HtmlReportData = {
       ratePerHour: 1.2,
       projectedLimitAtUtc: "2026-09-06T09:47:17.500Z",
       limitBeforeReset: true,
+      projectedAtReset: null,
       span: { from: at("10:00:05"), to: at("13:05:10") },
       events: [13],
     },
@@ -339,6 +447,7 @@ const FULL: HtmlReportData = {
       last: 2,
       lastAtUtc: at("13:05:10"),
       limitReached: false,
+      projectedAtReset: 50,
       ratePerHour: 10,
       projectedLimitAtUtc: at("23:00:00"),
       limitBeforeReset: false,
@@ -352,6 +461,7 @@ const FULL: HtmlReportData = {
       last: 103,
       lastAtUtc: at("12:30:00"),
       limitReached: true,
+      projectedAtReset: null,
       ratePerHour: 206,
       projectedLimitAtUtc: null,
       limitBeforeReset: false,
@@ -365,6 +475,7 @@ const FULL: HtmlReportData = {
       last: 0,
       lastAtUtc: at("11:00:00"),
       limitReached: false,
+      projectedAtReset: null,
       ratePerHour: null,
       projectedLimitAtUtc: null,
       limitBeforeReset: false,
@@ -406,6 +517,16 @@ const FULL: HtmlReportData = {
 /** The same report with nothing recorded. */
 const EMPTY: HtmlReportData = {
   ...FULL,
+  overview: overviewRanges(),
+  fiveHours: {
+    windows: [],
+    ranges: (["4", "8", "all"] as const).map((key) => ({
+      key,
+      windows: 0,
+      reached: 0,
+      events: [],
+    })),
+  },
   lastIngestAt: null,
   coverage: [
     { source: "session_logs", span: { from: null, to: null } },
@@ -453,6 +574,18 @@ const HOSTILE_PATH = "-evil/</script><script>alert(1)</script><!--.jsonl";
 const HOSTILE: HtmlReportData = {
   ...FULL,
   models: [{ model: "</script><b>x</b>", requests: 1, outputTokens: 1, events: [2] }],
+  overview: overviewRanges({
+    models: [{ model: "</script><b>x</b>", requests: 1, outputTokens: 1, events: [2] }],
+    repos: [
+      {
+        repository: "/home/example/</script><b>x</b>",
+        kind: "repo",
+        requests: 1,
+        outputTokens: 1,
+        events: [2],
+      },
+    ],
+  }),
   // Another machine names itself (D-103): a label is checked for control characters, not markup.
   machines: FULL.machines.map((m) => ({ ...m, label: "</script><b>x</b>" })),
   machinePrices: FULL.machinePrices.map((m) => ({ ...m, label: "</script><b>x</b>" })),
@@ -528,7 +661,7 @@ function visibleText(html: string): string {
  * @returns The values, decoded, one per line.
  */
 function spokenAttributes(html: string): string {
-  return [...html.matchAll(/\s(?:aria-label|title|alt|data-label)="([^"]*)"/g)]
+  return [...html.matchAll(/\s(?:aria-label|title|alt|data-label|data-about)="([^"]*)"/g)]
     .map((match) => decode(match[1] ?? ""))
     .join("\n");
 }
@@ -596,6 +729,10 @@ describe("the guards see what they look for", () => {
     const page =
       "<p>Your savings</p><svg><title>Time\n lost</title></svg><script>var savings;</script><style>.verdict{}</style>";
     expect(findBanned(visibleText(page), phrases).sort()).toEqual(["savings", "time lost"]);
+    // The sentence a click on a week puts on the page (D-112).
+    expect(
+      findBanned(spokenAttributes('<span data-about="a verdict"></span>'), phrases),
+    ).toHaveLength(1);
     expect(findBanned(spokenAttributes('<td data-label="a verdict">1</td>'), phrases)).toEqual([
       "verdict",
     ]);
@@ -617,8 +754,8 @@ describe("the guards see what they look for", () => {
   it("reads the strings the real page script writes into the events panel", () => {
     const strings = scriptStrings(renderHtmlReport(FULL));
     for (const panelText of [
-      " behind it, each as time (",
-      " more events not listed; nilometer explain lists every event.",
+      "Status line readings, ",
+      " more not listed; nilometer explain lists every event.",
       "unknown location",
     ]) {
       expect(strings).toContain(panelText);
@@ -627,12 +764,19 @@ describe("the guards see what they look for", () => {
 
   it("sees every conditional line of the full report, so guard (a) reads their wording", () => {
     const text = visibleText(renderHtmlReport(FULL));
-    // Hits 9 (no window) and 16 (no time) are in no column: 2.
+    // Hits 9 (no window) and 16 (no time) are in no window shown: 2.
     expect(text).toContain("Readings captured after their window's reset, not counted: 1");
-    expect(text).toContain("2 limit hits aren't in any column");
+    expect(text).toContain("2 limit hits aren't in any window shown");
     expect(text).toContain("Limit hits with an unknown reset time, in no lockout: 2");
     // A zero part is left out of a split on the page (the text report keeps it).
     expect(text).toContain("5-hour window: 2 | window unknown: 1");
+    // The overview's three states.
+    expect(text).toContain("Usually 9% by now");
+    expect(text).toContain("Your usual week needs 3 earlier weeks");
+    expect(text).toContain(OVERVIEW_LABELS.noOpenWeek);
+    expect(text).toContain("55% 3 earlier weeks");
+    expect(text).toContain(OVERVIEW_LABELS.missingKey);
+    expect(text).toContain("See all 6");
   });
 
   it("reads a sentence built from inline elements as the reader sees it", () => {
@@ -691,25 +835,17 @@ describe.each(REPORTS)("the %s HTML report", (_name, data) => {
   it("(c) places every observed section above the seam and every projected one below it", () => {
     const seam = html.indexOf('id="nm-seam"');
     expect(seam).toBeGreaterThan(0);
-    const observed = [
-      "nm-coverage",
-      "nm-observed",
-      "nm-gauge",
-      "nm-lockouts",
-      "nm-models",
-      "nm-repos",
-    ];
-    for (const id of [
-      ...observed,
-      "nm-card-windows",
-      "nm-card-interruptions",
-      "nm-card-models",
-      "nm-card-repos",
-    ]) {
+    const observed = ["nm-observed", "nm-windows", "nm-lockouts", "nm-models", "nm-repos"];
+    for (const id of [...observed, "nm-now-8", "nm-week-8", "nm-past-8", "nm-summary-8"]) {
       const index = html.indexOf(`id="${id}"`);
       expect({ id, aboveSeam: index > 0 && index < seam }).toEqual({ id, aboveSeam: true });
     }
-    for (const id of ["nm-burn", "nm-months"]) {
+    for (const id of [
+      "nm-burn",
+      "nm-months",
+      ...data.burn.map((_, i) => `nm-open-${String(i)}`),
+      ...(data.months.length > 0 ? ["nm-price"] : []),
+    ]) {
       expect({ id, belowSeam: html.indexOf(`id="${id}"`) > seam }).toEqual({ id, belowSeam: true });
     }
     // The tab bar is navigation, not content: it names the projected tabs, in their own labeled
@@ -729,16 +865,23 @@ describe.each(REPORTS)("the %s HTML report", (_name, data) => {
 
   it("(d) states a span in every chart section and every window's series", () => {
     const sections = html.split('<section class="panel nm-chart"').slice(1);
-    // Coverage, gauge, weekly crossings (D-087), lockouts, models, repositories, burn rate, months
+    // Gauge, weekly crossings (D-087), lockouts, models, repositories, burn rate, months
     // (D-084); with machines combined, usage by machine and its price too (D-102).
-    expect(sections).toHaveLength(data.combining ? 10 : 8);
+    expect(sections).toHaveLength(data.combining ? 9 : 7);
     const span = /<p class="span">Covers: [^<]*(\d{4}-\d{2}-\d{2} \d{2}:\d{2} to|no data yet)/;
     for (const part of sections) {
       expect(part).toMatch(span);
     }
-    // Each overview card states its own span too (principle 5).
-    const cards = html.split('<section class="panel nm-card nm-chart"').slice(1);
-    expect(cards).toHaveLength(4);
+    // Each of the overview's sections states its own span too (principle 5): the summary, three
+    // views and two small ones, in each of three date ranges; the Interruptions tab has two in each,
+    // and Where it went two, with a third where machines have requests.
+    const cards = html
+      .split(/<section class="panel nm-(?:summary|view|small|pins|flow|proj) nm-chart"/)
+      .slice(1);
+    // Below the seam, one for each open window and one for the prices.
+    const projected = data.burn.length + (data.months.length > 0 ? 1 : 0);
+    const machines = data.overview.some((r) => r.machines.length > 0) ? 3 : 0;
+    expect(cards).toHaveLength(30 + machines + projected);
     for (const part of cards) {
       expect(part).toMatch(span);
     }
@@ -799,14 +942,16 @@ describe("the page as nilometer view serves it (D-097)", () => {
   });
 
   it("says where it's served from, and the saved page keeps its own wording and no button", () => {
-    expect(visibleText(served)).toContain(HTML_LABELS.privacyServed);
-    expect(visibleText(served)).not.toContain(HTML_LABELS.privacy);
+    for (const point of HTML_LABELS.privacyServed) {
+      expect(visibleText(served)).toContain(point);
+    }
+    expect(visibleText(served)).not.toContain(HTML_LABELS.privacy[0]);
     expect(served).toContain(`>${HTML_LABELS.refresh}</button>`);
     expect(saved).not.toContain('id="nm-refresh"');
-    expect(saved).not.toContain(HTML_LABELS.privacyServed);
+    expect(saved).not.toContain(HTML_LABELS.privacyServed[0]);
   });
 
-  it("is ASCII only, and differs from the saved page only in the header and the added script", () => {
+  it("is ASCII only, and differs from the saved page only in the header, the privacy policy and the added script", () => {
     expect(nonAscii(served)).toEqual([]);
     /**
      * From the end of the header to the end of the page script: everything the reader sees and uses.
@@ -814,7 +959,10 @@ describe("the page as nilometer view serves it (D-097)", () => {
      * @returns That part of it.
      */
     const body = (page: string) =>
-      page.slice(page.indexOf("</header>"), page.indexOf("</script>", page.indexOf("<script>")));
+      page
+        .slice(page.indexOf("</header>"), page.indexOf("</script>", page.indexOf("<script>")))
+        // The privacy policy says which of the two it is.
+        .replace(/<footer[\s\S]*?<\/footer>/, "");
     expect(body(served)).toBe(body(saved));
   });
 });
